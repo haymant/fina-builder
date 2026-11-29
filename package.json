@@ -77,8 +77,8 @@
     "version:set": "node scripts/set-version.mjs",
     "mcp:stdio:rd": "node scripts/tac-qlib-mcp.mjs rd",
     "mcp:stdio:book": "node scripts/tac-qlib-mcp.mjs book",
-    "mcp:qlib:sync": "UV_PROJECT_ENVIRONMENT=modules/.venv uv sync --project modules/tac-qlib --locked",
-    "test:tac-qlib:lake": "UV_PROJECT_ENVIRONMENT=modules/.venv uv run --project modules/tac-qlib --locked python scripts/test-tac-qlib-lake.py"
+    "mcp:qlib:sync": "UV_PROJECT_ENVIRONMENT=../.venv uv sync --python 3.12 --project modules/tac-qlib --locked",
+    "test:tac-qlib:lake": "UV_PROJECT_ENVIRONMENT=../.venv uv run --python 3.12 --project modules/tac-qlib --locked python scripts/test-tac-qlib-lake.py"
   },
   "dependencies": {
     "@assistant-ui/react": "^0.15.23",

@@ -13,6 +13,7 @@ import { existsSync } from 'node:fs'
 import { execFileSync, spawn } from 'node:child_process'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { QLIB_PYTHON_VERSION } from './lib/qlib-python.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const moduleRoot = resolve(root, 'modules/tac-qlib')
@@ -37,7 +38,7 @@ function syncModuleEnvironment() {
   }
 
   try {
-    execFileSync('uv', ['sync', '--project', moduleRoot, '--locked'], {
+    execFileSync('uv', ['sync', '--python', QLIB_PYTHON_VERSION, '--project', moduleRoot, '--locked'], {
       cwd: moduleRoot,
       stdio: 'inherit',
       env: { ...process.env, UV_PROJECT_ENVIRONMENT: process.env.UV_PROJECT_ENVIRONMENT ?? sharedEnv },

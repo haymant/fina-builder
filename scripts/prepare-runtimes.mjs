@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { QLIB_PYTHON_VERSION } from './lib/qlib-python.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const modulesDir = resolve(root, 'modules')
@@ -46,7 +47,7 @@ function main() {
   run('bash', ['scripts/build-nip-sidecar.sh'], 'Build nip-engine')
   run('bash', ['scripts/build-engine-sidecar.sh', 'fina-scraper', 'fina-scraper', 'FINA_SCRAPER_BIN'], 'Build fina-scraper')
 
-  run('uv', ['sync', '--project', resolve(modulesDir, 'tac-qlib'), '--locked'], 'Synchronize shared TAC Python environment', {
+  run('uv', ['sync', '--python', QLIB_PYTHON_VERSION, '--project', resolve(modulesDir, 'tac-qlib'), '--locked'], 'Synchronize shared TAC Python environment', {
     env: { ...env, UV_PROJECT_ENVIRONMENT: sharedPythonEnv },
   })
   const python = resolve(sharedPythonEnv, process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python')
@@ -54,7 +55,7 @@ function main() {
   run(python, ['-c', 'import tac_qlib.rd_server, tac_qlib.book_server'], 'Verify TAC R&D/book imports', {
     env: { ...env, PYTHONPATH: resolve(modulesDir, 'tac-qlib'), UV_PROJECT_ENVIRONMENT: sharedPythonEnv },
   })
-  console.log(`[runtime] ready: Rust=${env.CARGO_TARGET_DIR}; Python=${python}`)
+  console.log(`[runtime] ready: Rust=${env.CARGO_TARGET_DIR}; Python=${python}; qlib base=${QLIB_PYTHON_VERSION}`)
 }
 
 try {
