@@ -411,7 +411,7 @@ export function NarrativeWorkspace({ view = 'overview', onOpenVideoEpisode, onNi
         if (nextAsOf) { setAsOf(nextAsOf); setAsOfDraft(nextAsOf.slice(0, 16)) }
       }
       setSelectedClaimId((current) => current && nextClaims.some((claim) => claim.claim_id === current) ? current : nextClaims[0]?.claim_id)
-    } catch (reason) { setHealth(null); setError(reason instanceof Error ? reason.message : 'The local NIP endpoint did not respond.') } finally { setLoading(false) }
+    } catch (reason) { setHealth(null); setError(reason instanceof Error ? reason.message : typeof reason === 'string' && reason.trim() ? reason : 'The local NIP endpoint did not respond.') } finally { setLoading(false) }
   }, [activeQuery, semanticMode, asOf])
 
   // A claim extraction over a full transcript is a minutes-long request. Show

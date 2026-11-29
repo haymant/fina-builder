@@ -877,6 +877,19 @@ pub fn start(app: &AppHandle, bridge: Option<&NipBridgeInfo>) -> Result<NipServi
     })
 }
 
+/// Readiness from the engine's `/health` body. Current engines nest it under
+/// `nip` next to the acquisition-worker status; older builds returned it at the
+/// top level. Accept both so a sidecar upgrade cannot strand the host in its
+/// startup timeout.
+fn health_readiness(body: &str) -> Option<String> {
+    let value = serde_json::from_str::<Value>(body).ok()?;
+    value
+        .get("readiness")
+        .or_else(|| value.get("nip").and_then(|nip| nip.get("readiness")))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
 fn wait_until_ready(child: &mut Child, port: u16) -> Result<(), String> {
     let config = ureq::Agent::config_builder()
         .http_status_as_error(false)
@@ -894,13 +907,7 @@ fn wait_until_ready(child: &mut Child, port: u16) -> Result<(), String> {
         }
         if let Ok(mut response) = agent.get(&health).call() {
             if let Ok(body) = response.body_mut().read_to_string() {
-                let ready = serde_json::from_str::<Value>(&body).ok().and_then(|value| {
-                    value
-                        .get("readiness")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                });
-                if ready.as_deref() == Some("ready") {
+                if health_readiness(&body).as_deref() == Some("ready") {
                     return Ok(());
                 }
             }
@@ -945,6 +952,29 @@ mod tests {
             assert!(validate_local_model_settings("http://127.0.0.1", model).is_err());
         }
         assert!(validate_local_model_settings("http://127.0.0.1", &"x".repeat(256)).is_ok());
+    }
+
+    #[test]
+    fn readiness_accepts_flat_and_nested_health_payloads() {
+        // Older engines returned readiness at the top level.
+        assert_eq!(
+            health_readiness(r#"{"readiness":"ready","schema_version":23}"#).as_deref(),
+            Some("ready")
+        );
+        // Current engines nest it under `nip` beside the acquisition worker.
+        assert_eq!(
+            health_readiness(
+                r#"{"nip":{"readiness":"ready","schema_version":23},"acquisition_worker":{"state":"ready"}}"#
+            )
+            .as_deref(),
+            Some("ready")
+        );
+        assert_eq!(
+            health_readiness(r#"{"nip":{"readiness":"not_ready"}}"#).as_deref(),
+            Some("not_ready")
+        );
+        assert_eq!(health_readiness("{}"), None);
+        assert_eq!(health_readiness("not json"), None);
     }
 
     #[test]
