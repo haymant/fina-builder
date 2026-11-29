@@ -21,10 +21,23 @@ function run(command, args, label, options = {}) {
 }
 
 function requireFile(path, label) {
-  if (!existsSync(path)) throw new Error(`${label} was not produced at ${path}`)
+  if (!existsSync(path)) {
+    throw new Error(`${label} is missing at ${path}; run git submodule update --init --recursive`)
+  }
+}
+
+function ensureRequiredSubmodules() {
+  const requiredManifests = [
+    resolve(root, 'modules/riga-flow/Cargo.toml'),
+    resolve(root, 'modules/tac-engine/Cargo.toml'),
+    resolve(root, 'modules/fina-scraper/Cargo.toml'),
+  ]
+  if (requiredManifests.every((path) => existsSync(path))) return
+  run('git', ['submodule', 'update', '--init', '--recursive'], 'Initialize recursive submodules')
 }
 
 function main() {
+  ensureRequiredSubmodules()
   requireFile(resolve(root, 'modules/riga-flow/Cargo.toml'), 'riga-flow submodule')
   requireFile(resolve(root, 'modules/tac-engine/Cargo.toml'), 'tac-engine submodule')
   requireFile(resolve(root, 'modules/fina-scraper/Cargo.toml'), 'fina-scraper submodule')
