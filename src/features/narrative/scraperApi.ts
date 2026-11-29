@@ -5,6 +5,7 @@ import type {
   ClaimTimelineResponse,
   NoveltyResult,
   ScraperEntitiesResponse,
+  ScraperItemsResponse,
   ScraperScheduleRecord,
   ScraperStatus,
   ScraperTranscriptListItem,
@@ -65,6 +66,17 @@ export const scraperApi = {
       bucket: args.bucket ?? '1h',
       include_trend: args.includeTrend ?? true,
       llm_verified_only: args.llmVerifiedOnly,
+    }),
+  /** Temporal source-item read; this never mutates the scraper lake. */
+  queryItems: (args: { asOf: string; end?: string; siteId?: string; entity?: string; start?: string; limit?: number; includeBody?: boolean }) =>
+    call<ScraperItemsResponse>('query_items', {
+      as_of: args.asOf,
+      end: args.end,
+      site_id: args.siteId,
+      entity: args.entity,
+      start: args.start,
+      limit: args.limit ?? 50,
+      include_body: args.includeBody ?? false,
     }),
   /** Hourly sentiment buckets + z-score vs the 30d baseline for one entity/ticker. */
   querySentimentTrend: (args: { asOf: string; entity?: string; ticker?: string; bucket?: string; windowHours?: number; baselineDays?: number }) =>

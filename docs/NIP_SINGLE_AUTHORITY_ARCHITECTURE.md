@@ -209,6 +209,19 @@ suggestions. Tests used temporary fixture databases only; no user or legacy data
 - Sources, schedules, search, radar, entities, thesis, evidence and video journeys continue to work with origin/provenance visible.
 - Playwright setup/evidence/commentary-video journeys and targeted worker-unavailable tests pass.
 
+**Progress — bounded read-facade slice:** The builder now exposes `listEvidence` as a single
+read-only repository operation. It queries retained NIP events and fina-scraper temporal
+items independently, preserves each native record nested under an explicit `nip_event` or
+`scraper_item` origin, sorts the combined view deterministically, and reports unavailable
+origins instead of silently hiding a failed store. `scraperApi.queryItems` is typed against
+the scraper `query_items` contract, including as-of/end-compatible item provenance. No
+records are copied, merged, persisted, or deleted across DuckDB and Parquet/SQLite.
+
+Focused repository, Sources, and Schedules tests pass (25 tests), and the frontend TypeScript
+build/Vite build pass. This slice does not yet replace the Narrative overview's canonical
+NIP event workflow, route external-agent tools, or complete the Phase 6 Playwright journeys;
+those remain the next vertical slices.
+
 ### Phase 7 — Reconcile legacy data and choose physical consolidation (separate migration project)
 
 **Work:** Inventory legacy Parquet/SQLite/YAML/transcripts and DuckDB records with counts, identities, hashes, versions, rights and readers. Design dry-run import/archive mappings and rollback. Decide whether NIP canonical records use DuckDB plus NIP-managed immutable files/Parquet or another representation, preserving point-in-time semantics.

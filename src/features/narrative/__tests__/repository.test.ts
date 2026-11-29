@@ -2,20 +2,23 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   canonicalFeedUrl,
   createSource,
+  listEvidence,
   resolveSourceOwnership,
   setSourceLifecycle,
 } from '../repository'
-import type { ScraperSchedule, ScraperSiteInventory } from '../scraperTypes'
-import type { NipPodcastSubscription, NipSource } from '../types'
+import type { ScraperItemRow, ScraperSchedule, ScraperSiteInventory } from '../scraperTypes'
+import type { NipEvent, NipPodcastSubscription, NipSource } from '../types'
 
 const nipApi = vi.hoisted(() => ({
   createSource: vi.fn(async () => ({})),
   setSourceState: vi.fn(async () => ({})),
   deleteSource: vi.fn(async () => ({})),
+  searchEvents: vi.fn(async () => ({ events: [] as NipEvent[], next_cursor: null as string | null })),
 }))
 const scraperApi = vi.hoisted(() => ({
   scrapeSchedule: vi.fn(async () => ({})),
   scrapeTrigger: vi.fn(async () => ({})),
+  queryItems: vi.fn(async () => ({ as_of: '2026-11-30T00:00:00Z', items: [] as ScraperItemRow[], n: 0 })),
 }))
 vi.mock('../api', () => ({ narrativeApi: nipApi }))
 vi.mock('../scraperApi', () => ({ scraperApi }))
@@ -185,5 +188,57 @@ describe('narrative repository ownership', () => {
     }
     await createSource(draft, { scraperInventoryKnown: true, scraperSites: [site] })
     expect(nipApi.createSource).toHaveBeenCalledTimes(1)
+  })
+
+  it('combines native records without erasing origin or native IDs', async () => {
+    nipApi.searchEvents = vi.fn(async () => ({
+      events: [{
+        schema_version: 1,
+        event_id: 'nip-event-1',
+        source_id: 'nip-source',
+        source_native_id: null,
+        canonical_url: null,
+        content_hash: 'nip-hash',
+        content_text: 'NIP evidence',
+        times: { published_at: '2026-11-29T10:00:00Z', source_updated_at: null, captured_at: '2026-11-29T10:01:00Z', ingested_at: '2026-11-29T10:02:00Z' },
+        revision_of: null,
+      }],
+      next_cursor: 'next-nip-page',
+    }))
+    scraperApi.queryItems.mockResolvedValue({
+      as_of: '2026-11-30T00:00:00Z',
+      n: 1,
+      items: [{
+        id: 'scraper-item-1',
+        site_id: 'site-a',
+        source_url: 'https://example.invalid/item',
+        title: 'Scraper evidence',
+        published_at: '2026-11-29T11:00:00Z',
+        ingested_at: '2026-11-29T11:01:00Z',
+        valid_from: null,
+        valid_to: null,
+        version: 1,
+        content_hash: 'scraper-hash',
+        extraction_path: ['rss'],
+        run_id: 'run-1',
+        availability_mode: 'live',
+      }],
+    })
+    const result = await listEvidence({ asOf: '2026-11-30T00:00:00Z', includeBody: false })
+    expect(result.nip_next_cursor).toBe('next-nip-page')
+    expect(result.unavailable_origins).toEqual([])
+    expect(result.records.map((record) => [record.origin, record.native_id])).toEqual([
+      ['scraper_item', 'scraper-item-1'],
+      ['nip_event', 'nip-event-1'],
+    ])
+    expect(result.records[0]?.origin === 'scraper_item' && result.records[0].item.content_hash).toBe('scraper-hash')
+  })
+
+  it('keeps NIP evidence available when the optional scraper sidecar is down', async () => {
+    nipApi.searchEvents = vi.fn(async () => ({ events: [], next_cursor: null }))
+    scraperApi.queryItems.mockRejectedValue(new Error('scraper unavailable'))
+    const result = await listEvidence({ asOf: '2026-11-30T00:00:00Z' })
+    expect(result.records).toEqual([])
+    expect(result.unavailable_origins).toEqual(['scraper_item'])
   })
 })

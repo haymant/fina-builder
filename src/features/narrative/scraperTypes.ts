@@ -78,6 +78,30 @@ export interface ScraperStatus {
   site_inventory?: ScraperSiteInventory[]
 }
 
+/** One immutable source item returned by the scraper's temporal lake query. */
+export interface ScraperItemRow {
+  id: string
+  site_id: string
+  source_url: string
+  title: string
+  published_at: string | null
+  ingested_at: string
+  valid_from: string | null
+  valid_to: string | null
+  version: number
+  content_hash: string
+  extraction_path: string[]
+  run_id: string
+  availability_mode: 'live' | 'reconstructed' | string
+  body_markdown?: string
+}
+
+export interface ScraperItemsResponse {
+  as_of: string
+  items: ScraperItemRow[]
+  n: number
+}
+
 export interface ScraperScheduleRecord {
   status: string
   site_id?: string

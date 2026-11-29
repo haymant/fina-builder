@@ -1,7 +1,7 @@
 import { narrativeApi } from './api'
 import { scraperApi } from './scraperApi'
-import type { ScraperSchedule, ScraperSiteInventory } from './scraperTypes'
-import type { NipPodcastSubscription, NipSource, NipSourceState } from './types'
+import type { ScraperItemRow, ScraperSchedule, ScraperSiteInventory } from './scraperTypes'
+import type { NipEvent, NipPodcastSubscription, NipSource, NipSourceState } from './types'
 
 export type NarrativeSourceOwner = 'fina-scraper' | 'nip-engine' | 'unresolved'
 
@@ -42,6 +42,57 @@ export interface SourceOwnershipInput {
   scraperSites: readonly ScraperSiteInventory[]
   /** False when status is unavailable or an older sidecar omitted site_inventory. */
   scraperInventoryKnown: boolean
+}
+
+export type NarrativeEvidenceRecord =
+  | { origin: 'nip_event'; native_id: string; event: NipEvent }
+  | { origin: 'scraper_item'; native_id: string; item: ScraperItemRow }
+
+export interface NarrativeEvidencePage {
+  records: NarrativeEvidenceRecord[]
+  nip_next_cursor: string | null
+  unavailable_origins: Array<'nip_event' | 'scraper_item'>
+}
+
+/**
+ * Read-only cross-owner evidence view. Native records remain nested and are
+ * never converted into a shared persistence model or joined by title/URL.
+ * A missing optional scraper sidecar does not hide NIP evidence.
+ */
+export async function listEvidence(args: {
+  asOf: string
+  text?: string
+  sourceId?: string
+  siteId?: string
+  entity?: string
+  start?: string
+  limit?: number
+  includeBody?: boolean
+}): Promise<NarrativeEvidencePage> {
+  const [nipResult, scraperResult] = await Promise.allSettled([
+    narrativeApi.searchEvents({ text: args.text, sourceId: args.sourceId, asOf: args.asOf, limit: args.limit ?? 50 }),
+    scraperApi.queryItems({ asOf: args.asOf, siteId: args.siteId, entity: args.entity, start: args.start, limit: args.limit ?? 50, includeBody: args.includeBody }),
+  ])
+  const records: NarrativeEvidenceRecord[] = []
+  const unavailable_origins: Array<'nip_event' | 'scraper_item'> = []
+  let nip_next_cursor: string | null = null
+  if (nipResult.status === 'fulfilled') {
+    nip_next_cursor = nipResult.value.next_cursor
+    records.push(...nipResult.value.events.map((event) => ({ origin: 'nip_event' as const, native_id: event.event_id, event })))
+  } else {
+    unavailable_origins.push('nip_event')
+  }
+  if (scraperResult.status === 'fulfilled') {
+    records.push(...scraperResult.value.items.map((item) => ({ origin: 'scraper_item' as const, native_id: item.id, item })))
+  } else {
+    unavailable_origins.push('scraper_item')
+  }
+  records.sort((left, right) => {
+    const leftTime = left.origin === 'nip_event' ? left.event.times.published_at ?? left.event.times.ingested_at : left.item.published_at ?? left.item.ingested_at
+    const rightTime = right.origin === 'nip_event' ? right.event.times.published_at ?? right.event.times.ingested_at : right.item.published_at ?? right.item.ingested_at
+    return rightTime.localeCompare(leftTime) || left.native_id.localeCompare(right.native_id)
+  })
+  return { records, nip_next_cursor, unavailable_origins }
 }
 
 /** Match Rust's URL-based feed identity: HTTP(S), normalized URL, fragment removed. */
@@ -269,4 +320,5 @@ export const narrativeRepository = {
   triggerSourcesNow,
   createSource,
   deleteSource,
+  listEvidence,
 }
