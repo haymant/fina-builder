@@ -2985,6 +2985,16 @@ impl NipMcp {
     }
 
     #[tool(
+        description = "External-agent evidence search routed through NIP. Reads only canonical retained events with the same point-in-time and cursor semantics as search_events; it never queries or writes the scraper lake directly."
+    )]
+    fn agent_search_evidence(
+        &self,
+        Parameters(params): Parameters<SearchParams>,
+    ) -> CallToolResult {
+        self.search_events(Parameters(params))
+    }
+
+    #[tool(
         description = "Read one retained canonical event, including transcript text when available, by its immutable ID."
     )]
     fn get_event(&self, Parameters(params): Parameters<EventIdParams>) -> CallToolResult {

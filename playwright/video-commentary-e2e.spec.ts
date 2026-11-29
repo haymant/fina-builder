@@ -34,7 +34,7 @@ test.describe('External-agent commentary MCP journey (local fixtures)', () => {
       'health', 'capabilities', 'create_source', 'list_episode_page', 'start_podcast_transcription',
       'podcast_transcription_status', 'find_podcast_episode_event', 'get_event', 'extract_claims_from_event',
       'rebuild_narrative_clusters', 'rebuild_narrative_graph', 'list_narrative_graph', 'narrative_signal_snapshot',
-      'build_agent_narrative_graph',
+      'agent_search_evidence', 'build_agent_narrative_graph',
       'list_agent_narrative_analyses',
       'create_video_project', 'create_video_episode', 'link_video_evidence', 'save_video_narrative',
       'save_video_storyboard', 'save_video_scene', 'save_video_shot', 'save_video_visual_spec',
@@ -48,6 +48,8 @@ test.describe('External-agent commentary MCP journey (local fixtures)', () => {
 
     const health = await mcp.callTool<Record<string, unknown>>('health')
     expect(health.readiness).toBe('ready')
+    const agentEvidence = await mcp.callTool<{ events: unknown[]; next_cursor: string | null }>('agent_search_evidence', { limit: 1 })
+    expect(Array.isArray(agentEvidence.events)).toBe(true)
     const caps = await mcp.callTool<Record<string, unknown>>('video_capabilities')
     expect(caps.deterministic_renderer).toBe('linkzag_adapter')
     expect(caps.tts).toBe('not_configured')
@@ -168,6 +170,19 @@ test.describe('External-agent commentary MCP journey (local fixtures)', () => {
     const eventId = primaryEpisode!.eventId
     const eventIds = transcribedEpisodes.map((episode) => episode.eventId)
     const eventIdSet = new Set(eventIds)
+
+    // External agents obtain canonical evidence through NIP, not by querying
+    // the scraper lake. The returned identity is the one consumed below by
+    // the agent-authored narrative graph import.
+    const evidencePage = await mcp.callTool<{
+      events: Array<{ event_id: string; source_id: string; content_hash: string; content_text: string | null }>
+      next_cursor: string | null
+    }>('agent_search_evidence', { source_id: sourceId, limit: 10 })
+    const canonicalEvidence = evidencePage.events.find((event) => event.event_id === eventId)
+    expect(canonicalEvidence).toBeTruthy()
+    expect(canonicalEvidence?.source_id).toBe(sourceId)
+    expect(canonicalEvidence?.content_hash).toMatch(/^[a-f0-9]{64}$/)
+    expect(canonicalEvidence?.content_text).toContain('Host Maya Chen:')
 
     // Test the real NIP provider-consent gate, then use the local fixture bridge
     // (never a public model endpoint) for evidence-linked claim extraction.

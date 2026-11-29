@@ -17,6 +17,15 @@ export const narrativeApi = {
       cursor: args.cursor,
       limit: args.limit ?? 50,
     }).then((value) => fromTransport<NipEventSearchPage>(value)),
+  /** External-agent read route: canonical evidence search stays behind NIP. */
+  agentSearchEvidence: (args: { text?: string; sourceId?: string; asOf?: string; cursor?: string; limit?: number } = {}) =>
+    nip.callTool('agent_search_evidence', {
+      text: args.text,
+      source_id: args.sourceId,
+      as_of: args.asOf,
+      cursor: args.cursor,
+      limit: args.limit ?? 50,
+    }).then((value) => fromTransport<NipEventSearchPage>(value)),
   listClaims: () => nip.callTool('list_claims').then((value) => fromTransport<NipClaim[]>(value)),
   listPodcastSubscriptions: () => nip.callTool('list_podcast_subscriptions').then((value) => fromTransport<NipPodcastSubscription[]>(value)),
   refreshDuePodcastFeeds: () => nip.callTool('refresh_podcast_feeds').then((value) => fromTransport<{ results: Array<Record<string, unknown>> }>(value)),

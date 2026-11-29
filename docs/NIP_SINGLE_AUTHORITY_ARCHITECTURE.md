@@ -224,9 +224,22 @@ in-place while available results remain visible. The existing retained-event sea
 canonical NIP event workflow remain unchanged underneath the new panel.
 
 Focused repository, Sources, Schedules, and NarrativeWorkspace tests pass (59 tests), and the
-frontend TypeScript/Vite build passes. This slice does not yet route external-agent tools
-through NIP or complete the Phase 6 Playwright journeys; those remain the next vertical
-slices.
+frontend TypeScript/Vite build passes.
+
+**Progress — external-agent evidence routing slice:** NIP now advertises
+`agent_search_evidence`, an explicit external-agent read route that delegates to the canonical
+retained-event search while preserving source, point-in-time, and cursor semantics. The typed
+narrative adapter exposes the same route as `agentSearchEvidence`. The external-agent
+commentary Playwright journey requires the tool, searches by the NIP source ID, verifies the
+canonical event identity/content hash/content, and passes that canonical event ID into
+`build_agent_narrative_graph`. This proves the narrative workflow obtains evidence through NIP
+and never queries or writes the scraper lake directly.
+
+Direct scraper query tools remain compatibility/diagnostic reads only; they are not part of the
+external-agent canonical evidence path and no competing scraper write path was introduced.
+No data was migrated, copied, rewritten, or deleted. Remaining Phase 6 work includes completing
+the broader Playwright setup/evidence journeys and auditing any other external-agent operations
+that still need an explicit NIP route.
 
 ### Phase 7 — Reconcile legacy data and choose physical consolidation (separate migration project)
 
