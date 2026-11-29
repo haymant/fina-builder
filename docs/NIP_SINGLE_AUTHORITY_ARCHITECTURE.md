@@ -217,10 +217,16 @@ origins instead of silently hiding a failed store. `scraperApi.queryItems` is ty
 the scraper `query_items` contract, including as-of/end-compatible item provenance. No
 records are copied, merged, persisted, or deleted across DuckDB and Parquet/SQLite.
 
-Focused repository, Sources, and Schedules tests pass (25 tests), and the frontend TypeScript
-build/Vite build pass. This slice does not yet replace the Narrative overview's canonical
-NIP event workflow, route external-agent tools, or complete the Phase 6 Playwright journeys;
-those remain the next vertical slices.
+The Narrative overview now renders this facade as a read-only Cross-owner evidence panel.
+NIP rows retain their canonical event-detail action; scraper rows are visibly native
+compatibility evidence and have no competing write action. Unavailable origins are reported
+in-place while available results remain visible. The existing retained-event search/list and
+canonical NIP event workflow remain unchanged underneath the new panel.
+
+Focused repository, Sources, Schedules, and NarrativeWorkspace tests pass (59 tests), and the
+frontend TypeScript/Vite build passes. This slice does not yet route external-agent tools
+through NIP or complete the Phase 6 Playwright journeys; those remain the next vertical
+slices.
 
 ### Phase 7 — Reconcile legacy data and choose physical consolidation (separate migration project)
 

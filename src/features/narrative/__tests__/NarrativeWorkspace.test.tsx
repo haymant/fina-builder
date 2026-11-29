@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { ClaimExplorer, EpisodePanel, GraphExplorer, NarrativeWorkspace, OperationalMonitor, ProviderStatusPanel, SetupChecklist, TranscriptDialog } from '../components/NarrativeWorkspace'
+import { ClaimExplorer, EpisodePanel, EvidencePanel, GraphExplorer, NarrativeWorkspace, OperationalMonitor, ProviderStatusPanel, SetupChecklist, TranscriptDialog } from '../components/NarrativeWorkspace'
+import type { NarrativeEvidencePage } from '../repository'
 import type { NipClaim, NipEvent, NipExtractionStatus, NipNarrativeGraph, NipPodcastEpisode, NipPodcastSubscription, NipProviderStatus, NipResourceStatus } from '../types'
 
 const narrativeApiMock = vi.hoisted(() => ({
@@ -137,6 +138,41 @@ describe('OperationalMonitor', () => {
     render(<OperationalMonitor resource={null} extraction={null} />)
     expect(screen.getAllByText('Checking…')).toHaveLength(4)
     expect(screen.getByText('No extraction run has committed claims yet.')).toBeTruthy()
+  })
+})
+
+describe('EvidencePanel', () => {
+  it('renders both native origins and opens only canonical NIP events', () => {
+    const onOpenNipEvent = vi.fn()
+    const page: NarrativeEvidencePage = {
+      nip_next_cursor: null,
+      unavailable_origins: [],
+      records: [
+        { origin: 'nip_event', native_id: event.event_id, event },
+        { origin: 'scraper_item', native_id: 'scraper-item-1', item: {
+          id: 'scraper-item-1', site_id: 'site-a', source_url: 'https://example.test/item', title: 'Scraper-only item',
+          published_at: '2026-11-16T08:00:00Z', ingested_at: '2026-11-16T08:01:00Z', valid_from: null, valid_to: null,
+          version: 1, content_hash: 'scraper-hash', extraction_path: ['rss'], run_id: 'run-1', availability_mode: 'live',
+        } },
+      ],
+    }
+    render(<EvidencePanel page={page} loading={false} error={null} onRetry={vi.fn()} onOpenNipEvent={onOpenNipEvent} />)
+    expect(screen.getByText('NIP event')).toBeTruthy()
+    expect(screen.getByText('Scraper item')).toBeTruthy()
+    expect(screen.getByText('Scraper-only item')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /episode-1/ }))
+    expect(onOpenNipEvent).toHaveBeenCalledWith(event)
+  })
+
+  it('reports unavailable origins without hiding available evidence', () => {
+    const page: NarrativeEvidencePage = {
+      nip_next_cursor: null,
+      unavailable_origins: ['scraper_item'],
+      records: [{ origin: 'nip_event', native_id: event.event_id, event }],
+    }
+    render(<EvidencePanel page={page} loading={false} error={null} onRetry={vi.fn()} onOpenNipEvent={vi.fn()} />)
+    expect(screen.getByText(/Unavailable origins: scraper_item/)).toBeTruthy()
+    expect(screen.getByText('NIP event')).toBeTruthy()
   })
 })
 
