@@ -1,6 +1,6 @@
 # NIP Worker Execution Adapter Design
 
-**Status:** Proposed design; implementation is not included in the Phase 3/6 closeout.
+**Status:** Implemented as a Phase 3/6 follow-up on 2026-11-30; core worker execution, durable NIP coordination, typed batch validation, and ingestion are covered by the root workspace tests. The Tauri package remains excluded from workspace verification because its bundled worker binary is missing.
 **Scope:** Connect the NIP-owned `AcquisitionSupervisor` to a typed scraper acquisition result, validate it as `AcquisitionBatch`, and persist accepted items only through NIP.
 **Data boundary:** This design does not migrate, reconcile, copy, rewrite, or delete legacy NIP or scraper data. It does not touch `TAC_LAKE_DIR`.
 

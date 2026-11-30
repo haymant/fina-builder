@@ -22,6 +22,8 @@ use nip_domain::{
 };
 use nip_engine::{
     acquisition::AcquisitionSupervisor,
+    acquisition_coordinator,
+    acquisition_jobs::AcquisitionJobRegistry,
     asr::{AsrError, AsrProvider, ComfyUiAsrProvider, DeterministicFakeAsrProvider},
     comfy::{self, ComfyAsrStatus, ComfyWorkspaceReport},
     jobs::{cleanup_working_audio, JobRegistry, TranscriptionJob},
@@ -65,6 +67,7 @@ fn test_asr_transcript() -> String {
 struct NipMcp {
     service: Arc<Mutex<NipService>>,
     jobs: JobRegistry,
+    acquisition_jobs: AcquisitionJobRegistry,
     video_cancel: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     /// One long GPU job at a time: SDXL covers and the ASR model share an 8 GB
     /// card, so concurrent transcriptions would fight for the same VRAM.
@@ -76,6 +79,33 @@ struct NipMcp {
 #[serde(deny_unknown_fields)]
 struct SourceParams {
     source_id: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TriggerAcquisitionParams {
+    source_id: String,
+    #[serde(default)]
+    since: Option<String>,
+    #[serde(default)]
+    as_of: Option<String>,
+    #[serde(default)]
+    max_items: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AcquisitionJobParams {
+    job_id: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListAcquisitionJobsParams {
+    #[serde(default)]
+    source_id: Option<String>,
+    #[serde(default)]
+    limit: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -2231,6 +2261,87 @@ impl NipMcp {
             Ok(bindings) => structured_success(serde_json::to_value(bindings).unwrap()),
             Err(error) => structured_error("storage_unavailable", error),
         }
+    }
+
+    #[tool(
+        description = "Submit a NIP-owned acquisition job for one source with a current explicit worker binding. Poll acquisition_job_status or list_acquisition_jobs for NIP-owned progress and validated ingestion outcomes."
+    )]
+    fn trigger_nip_acquisition(
+        &self,
+        Parameters(params): Parameters<TriggerAcquisitionParams>,
+    ) -> CallToolResult {
+        let since = match params.since.as_deref() {
+            Some(value) => match DateTime::parse_from_rfc3339(value) {
+                Ok(value) => Some(value.with_timezone(&Utc)),
+                Err(_) => {
+                    return structured_error(
+                        "invalid_request",
+                        "since must be an RFC 3339 timestamp",
+                    )
+                }
+            },
+            None => None,
+        };
+        let as_of = match params.as_of.as_deref() {
+            Some(value) => match DateTime::parse_from_rfc3339(value) {
+                Ok(value) => value.with_timezone(&Utc),
+                Err(_) => {
+                    return structured_error(
+                        "invalid_request",
+                        "as_of must be an RFC 3339 timestamp",
+                    )
+                }
+            },
+            None => Utc::now(),
+        };
+        match acquisition_coordinator::submit_manual(
+            self.service.clone(),
+            self.acquisition_jobs.clone(),
+            self.acquisition_worker.clone(),
+            &params.source_id,
+            since,
+            as_of,
+            params.max_items,
+        ) {
+            Ok(job) => structured_success(json!({
+                "job_id": job.job_id,
+                "source_id": job.source_id,
+                "worker_site_id": job.worker_site_id,
+                "status": job.state,
+                "poll_tool": "acquisition_job_status",
+            })),
+            Err(error) => structured_error("acquisition_rejected", error),
+        }
+    }
+
+    #[tool(
+        description = "Read a NIP-owned acquisition job, including per-item validation/ingestion outcomes and safe diagnostics."
+    )]
+    fn acquisition_job_status(
+        &self,
+        Parameters(params): Parameters<AcquisitionJobParams>,
+    ) -> CallToolResult {
+        match self.acquisition_jobs.get(&params.job_id) {
+            Some(job) => structured_success(serde_json::to_value(job).unwrap()),
+            None => structured_error("not_found", "NIP acquisition job was not found"),
+        }
+    }
+
+    #[tool(
+        description = "List recent NIP-owned acquisition jobs, optionally filtered by canonical source ID."
+    )]
+    fn list_acquisition_jobs(
+        &self,
+        Parameters(params): Parameters<ListAcquisitionJobsParams>,
+    ) -> CallToolResult {
+        let limit = params.limit.unwrap_or(50).clamp(1, 100) as usize;
+        structured_success(
+            serde_json::to_value(
+                self.acquisition_jobs
+                    .list(params.source_id.as_deref(), limit),
+            )
+            .unwrap(),
+        )
     }
 
     #[tool(
@@ -5190,14 +5301,21 @@ async fn run() -> Result<(), String> {
         }
     };
     let jobs = JobRegistry::open(service.config().asr_staging_root());
+    let acquisition_jobs =
+        AcquisitionJobRegistry::open(service.config().data_dir().join("acquisition-jobs"));
     let server = NipMcp {
         service: Arc::new(Mutex::new(service)),
         jobs,
+        acquisition_jobs,
         video_cancel: Arc::new(Mutex::new(HashMap::new())),
         gate: Arc::new(Mutex::new(())),
         acquisition_worker,
     };
-    start_in_process_refresh_scheduler(server.service.clone());
+    start_in_process_refresh_scheduler(
+        server.service.clone(),
+        server.acquisition_jobs.clone(),
+        server.acquisition_worker.clone(),
+    );
     match cli.transport {
         Transport::Stdio => {
             let running = server.serve(stdio()).await.map_err(|e| e.to_string())?;
@@ -5215,11 +5333,15 @@ async fn run() -> Result<(), String> {
 /// The first cycle runs as soon as the service starts; subsequent cycles run
 /// every six hours while the app/service remains alive. No detached process,
 /// host scheduler, or remote automation is created.
-fn start_in_process_refresh_scheduler(service: Arc<Mutex<NipService>>) {
+fn start_in_process_refresh_scheduler(
+    service: Arc<Mutex<NipService>>,
+    acquisition_jobs: AcquisitionJobRegistry,
+    acquisition_worker: Arc<AcquisitionSupervisor>,
+) {
     let result = thread::Builder::new()
         .name("nip-refresh-scheduler".into())
         .spawn(move || loop {
-            run_in_process_refresh_cycle(&service);
+            run_in_process_refresh_cycle(&service, &acquisition_jobs, &acquisition_worker);
             thread::sleep(IN_PROCESS_REFRESH_INTERVAL);
         });
     if let Err(error) = result {
@@ -5233,7 +5355,11 @@ fn start_in_process_refresh_scheduler(service: Arc<Mutex<NipService>>) {
     }
 }
 
-fn run_in_process_refresh_cycle(service: &Arc<Mutex<NipService>>) {
+fn run_in_process_refresh_cycle(
+    service: &Arc<Mutex<NipService>>,
+    acquisition_jobs: &AcquisitionJobRegistry,
+    acquisition_worker: &Arc<AcquisitionSupervisor>,
+) {
     let client = HttpFeedClient::default();
     let result = service
         .lock()
@@ -5264,6 +5390,25 @@ fn run_in_process_refresh_cycle(service: &Arc<Mutex<NipService>>) {
                 "next_cycle_in_seconds": IN_PROCESS_REFRESH_INTERVAL.as_secs()
             })
         ),
+    }
+    let scheduled = acquisition_coordinator::dispatch_due(
+        service.clone(),
+        acquisition_jobs.clone(),
+        acquisition_worker.clone(),
+        Utc::now(),
+    );
+    let submitted = scheduled.iter().filter(|result| result.is_ok()).count();
+    let rejected = scheduled.len().saturating_sub(submitted);
+    if !scheduled.is_empty() {
+        eprintln!(
+            "{}",
+            json!({
+                "event": "nip_acquisition_schedule_dispatch",
+                "submitted": submitted,
+                "rejected": rejected,
+                "trigger_origin": "schedule"
+            })
+        );
     }
 }
 

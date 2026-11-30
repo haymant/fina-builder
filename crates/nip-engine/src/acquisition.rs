@@ -14,7 +14,10 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
-    sync::{mpsc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc, Mutex,
+    },
     thread,
     time::Duration,
 };
@@ -247,6 +250,41 @@ pub struct AcquisitionWorkerStatus {
     pub detail: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerAcquisitionRequest {
+    pub contract_version: u32,
+    pub job_id: String,
+    pub source_id: String,
+    pub worker_site_id: String,
+    pub as_of: String,
+    pub since: Option<String>,
+    pub max_items: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerAcquisitionResult {
+    pub protocol: String,
+    pub job_id: String,
+    pub source_id: String,
+    pub worker_site_id: String,
+    pub status: String,
+    pub worker_run_id: Option<String>,
+    pub producer: WorkerAcquisitionProducer,
+    pub started_at: String,
+    pub completed_at: String,
+    pub batches: Vec<Value>,
+    pub diagnostics: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerAcquisitionProducer {
+    pub name: String,
+    pub version: String,
+}
+
 #[derive(Debug)]
 enum WorkerState {
     Starting,
@@ -261,8 +299,12 @@ enum WorkerState {
 pub struct AcquisitionSupervisor {
     child: Mutex<Option<Child>>,
     stdin: Mutex<Option<ChildStdin>>,
+    messages: Mutex<mpsc::Receiver<Result<Value, String>>>,
+    rpc_gate: Mutex<()>,
+    next_rpc_id: AtomicU64,
     state: Mutex<WorkerState>,
     pid: u32,
+    nip_acquire_available: bool,
 }
 
 impl AcquisitionSupervisor {
@@ -300,10 +342,10 @@ impl AcquisitionSupervisor {
             })?;
         let (messages_tx, messages_rx) = mpsc::channel::<Result<Value, String>>();
         thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines() {
-                match line {
-                    Ok(line) if !line.trim().is_empty() => {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                match read_bounded_line(&mut reader, 8 * 1024 * 1024) {
+                    Ok(Some(line)) if !line.trim().is_empty() => {
                         match serde_json::from_str::<Value>(&line) {
                             Ok(message) => {
                                 if messages_tx.send(Ok(message)).is_err() {
@@ -314,10 +356,16 @@ impl AcquisitionSupervisor {
                                 let _ = messages_tx.send(Err(format!(
                                     "acquisition worker emitted invalid MCP JSON: {error}"
                                 )));
+                                return;
                             }
                         }
                     }
-                    Ok(_) => {}
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        let _ =
+                            messages_tx.send(Err("acquisition worker stdout closed".to_owned()));
+                        return;
+                    }
                     Err(error) => {
                         let _ = messages_tx
                             .send(Err(format!("acquisition worker stdout failed: {error}")));
@@ -325,7 +373,6 @@ impl AcquisitionSupervisor {
                     }
                 }
             }
-            let _ = messages_tx.send(Err("acquisition worker stdout closed".to_owned()));
         });
 
         let initialize = json!({
@@ -343,13 +390,23 @@ impl AcquisitionSupervisor {
             let _ = child.wait();
             return Err(error);
         }
-        let response = messages_rx
-            .recv_timeout(Duration::from_secs(20))
-            .map_err(|error| format!("acquisition worker did not become ready: {error}"))??;
+        let response = receive_rpc_response(&messages_rx, 1, Duration::from_secs(20))
+            .map_err(|error| format!("acquisition worker did not become ready: {error}"))?;
         if response.get("error").is_some() || response.get("result").is_none() {
             let _ = child.kill();
             let _ = child.wait();
             return Err(format!("acquisition worker initialize failed: {response}"));
+        }
+        let protocol_version = response
+            .pointer("/result/protocolVersion")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "acquisition worker omitted the negotiated MCP protocol".to_owned())?;
+        if !supported_mcp_protocol(protocol_version) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "acquisition worker negotiated unsupported MCP protocol {protocol_version}"
+            ));
         }
         if let Err(error) = write_message(
             &mut stdin,
@@ -359,13 +416,191 @@ impl AcquisitionSupervisor {
             let _ = child.wait();
             return Err(error);
         }
+        if let Err(error) = write_message(
+            &mut stdin,
+            &json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
+        ) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        let tools_response = receive_rpc_response(&messages_rx, 2, Duration::from_secs(20))?;
+        if tools_response.get("error").is_some() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "acquisition worker tools/list failed: {tools_response}"
+            ));
+        }
+        let has_nip_acquire = tools_response
+            .pointer("/result/tools")
+            .and_then(Value::as_array)
+            .is_some_and(|tools| {
+                tools.iter().any(|tool| {
+                    tool.get("name").and_then(Value::as_str) == Some("nip_acquire")
+                        && tool
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .is_some_and(|description| description.contains("nip-acquire-v1"))
+                })
+            });
+        if !has_nip_acquire {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("acquisition worker lacks nip-acquire-v1 capability".to_owned());
+        }
 
         Ok(Self {
             child: Mutex::new(Some(child)),
             stdin: Mutex::new(Some(stdin)),
+            messages: Mutex::new(messages_rx),
+            rpc_gate: Mutex::new(()),
+            next_rpc_id: AtomicU64::new(3),
             state: Mutex::new(WorkerState::Ready),
             pid,
+            nip_acquire_available: true,
         })
+    }
+
+    /// Invoke only the fixed nip_acquire capability. The session permits one
+    /// in-flight request; callers cannot provide a tool name or raw MCP params.
+    pub fn acquire_for_nip(
+        &self,
+        request: &WorkerAcquisitionRequest,
+    ) -> Result<WorkerAcquisitionResult, String> {
+        if !self.nip_acquire_available {
+            return Err("worker_capability_unavailable: nip-acquire-v1 is not advertised".into());
+        }
+        if self.status().state != "ready" {
+            return Err("worker_unavailable: acquisition worker is not ready".into());
+        }
+        let _single_flight = self
+            .rpc_gate
+            .lock()
+            .map_err(|_| "worker RPC gate was poisoned".to_owned())?;
+        let request_id = self.next_rpc_id.fetch_add(1, Ordering::SeqCst);
+        let message = json!({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": "tools/call",
+            "params": {
+                "name": "nip_acquire",
+                "arguments": request,
+            }
+        });
+        {
+            let mut stdin = self
+                .stdin
+                .lock()
+                .map_err(|_| "worker stdin lock was poisoned".to_owned())?;
+            let stdin = stdin
+                .as_mut()
+                .ok_or_else(|| "worker stdin is closed".to_owned())?;
+            write_message(stdin, &message)?;
+        }
+        let response = {
+            let messages = self
+                .messages
+                .lock()
+                .map_err(|_| "worker response channel was poisoned".to_owned())?;
+            match receive_rpc_response(&messages, request_id, Duration::from_secs(180)) {
+                Ok(response) => response,
+                Err(error) if error.contains("timed out") => {
+                    self.invalidate_after_uncertain_result();
+                    return Err(format!("worker_timeout_indeterminate: {error}"));
+                }
+                Err(error) => return Err(format!("worker_rpc_failed: {error}")),
+            }
+        };
+        let response_size = serde_json::to_vec(&response)
+            .map_err(|error| format!("worker returned unserializable response: {error}"))?
+            .len();
+        if response_size > 8 * 1024 * 1024 {
+            self.invalidate_after_uncertain_result();
+            return Err("worker_response_too_large: response exceeded 8 MiB".into());
+        }
+        if response.get("error").is_some() {
+            return Err(format!(
+                "worker_tool_error: {}",
+                safe_json_summary(&response)
+            ));
+        }
+        let result = response
+            .get("result")
+            .ok_or_else(|| "worker response omitted JSON-RPC result".to_owned())?;
+        if result.get("isError").and_then(Value::as_bool) == Some(true) {
+            return Err(format!("worker_tool_error: {}", safe_json_summary(result)));
+        }
+        let structured = result
+            .get("structuredContent")
+            .cloned()
+            .ok_or_else(|| "worker tool result omitted structuredContent".to_owned())?;
+        let structured_size = serde_json::to_vec(&structured)
+            .map_err(|error| error.to_string())?
+            .len();
+        if structured_size > 8 * 1024 * 1024 {
+            self.invalidate_after_uncertain_result();
+            return Err("worker_response_too_large: structured result exceeded 8 MiB".into());
+        }
+        let output: WorkerAcquisitionResult = serde_json::from_value(structured)
+            .map_err(|error| format!("worker_contract_invalid: {error}"))?;
+        if output.protocol != "nip-acquire-v1"
+            || output.job_id != request.job_id
+            || output.source_id != request.source_id
+            || output.worker_site_id != request.worker_site_id
+        {
+            return Err("worker_contract_invalid: response identity or protocol mismatch".into());
+        }
+        if !matches!(
+            output.status.as_str(),
+            "succeeded" | "no_items" | "partial" | "failed"
+        ) {
+            return Err("worker_contract_invalid: unsupported outcome status".into());
+        }
+        if output.batches.len() > request.max_items as usize {
+            return Err("worker_contract_invalid: response exceeded requested item limit".into());
+        }
+        if output.diagnostics.len() > 20
+            || output.diagnostics.iter().any(|diagnostic| {
+                diagnostic.len() > 512 || diagnostic.chars().any(char::is_control)
+            })
+        {
+            return Err("worker_contract_invalid: diagnostics exceeded contract bounds".into());
+        }
+        let started = chrono::DateTime::parse_from_rfc3339(&output.started_at)
+            .map_err(|_| "worker_contract_invalid: malformed started_at".to_owned())?;
+        let completed = chrono::DateTime::parse_from_rfc3339(&output.completed_at)
+            .map_err(|_| "worker_contract_invalid: malformed completed_at".to_owned())?;
+        if completed < started {
+            return Err("worker_contract_invalid: completed_at precedes started_at".into());
+        }
+        if output.producer.name.trim().is_empty() || output.producer.version.trim().is_empty() {
+            return Err("worker_contract_invalid: producer metadata is missing".into());
+        }
+        if output.status == "no_items" && !output.batches.is_empty()
+            || output.status == "succeeded" && output.batches.is_empty()
+        {
+            return Err("worker_contract_invalid: status does not match batch count".into());
+        }
+        Ok(output)
+    }
+
+    fn invalidate_after_uncertain_result(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            *state = WorkerState::Exited {
+                code: None,
+                detail: "worker RPC outcome is uncertain; process was invalidated".to_owned(),
+            };
+        }
+        if let Ok(mut stdin) = self.stdin.lock() {
+            stdin.take();
+        }
+        if let Ok(mut child) = self.child.lock() {
+            if let Some(mut child) = child.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
     }
 
     /// Return lifecycle state and reap an early exit if one occurred.
@@ -431,6 +666,94 @@ fn write_message(stdin: &mut ChildStdin, message: &Value) -> Result<(), String> 
     writeln!(stdin, "{message}")
         .and_then(|_| stdin.flush())
         .map_err(|error| format!("could not write to acquisition worker: {error}"))
+}
+
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Option<String>> {
+    use std::io::{Error, ErrorKind};
+    let mut bytes = Vec::new();
+    let mut too_large = false;
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            if bytes.is_empty() && !too_large {
+                return Ok(None);
+            }
+            if too_large {
+                return Err(Error::new(
+                    ErrorKind::InvalidData,
+                    "JSON-RPC frame exceeds limit",
+                ));
+            }
+            return String::from_utf8(bytes)
+                .map(Some)
+                .map_err(|error| Error::new(ErrorKind::InvalidData, error));
+        }
+        let line_end = available.iter().position(|byte| *byte == b'\n');
+        let count = line_end.unwrap_or(available.len());
+        if bytes.len().saturating_add(count) > max_bytes {
+            too_large = true;
+        } else if !too_large {
+            bytes.extend_from_slice(&available[..count]);
+        }
+        let consumed = line_end.map_or(count, |end| end + 1);
+        reader.consume(consumed);
+        if line_end.is_some() {
+            if too_large {
+                return Err(Error::new(
+                    ErrorKind::InvalidData,
+                    "JSON-RPC frame exceeds limit",
+                ));
+            }
+            return String::from_utf8(bytes)
+                .map(Some)
+                .map_err(|error| Error::new(ErrorKind::InvalidData, error));
+        }
+    }
+}
+
+fn receive_rpc_response(
+    receiver: &mpsc::Receiver<Result<Value, String>>,
+    expected_id: u64,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return Err("JSON-RPC request timed out".to_owned());
+        }
+        let message = receiver
+            .recv_timeout(remaining)
+            .map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => "JSON-RPC request timed out".to_owned(),
+                mpsc::RecvTimeoutError::Disconnected => "worker response channel closed".to_owned(),
+            })??;
+        if message.get("id").is_none() {
+            // MCP notifications are independent of the single request slot.
+            continue;
+        }
+        if message.get("id").and_then(Value::as_u64) != Some(expected_id) {
+            return Err("worker returned a response with an unexpected JSON-RPC ID".to_owned());
+        }
+        if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+            return Err("worker response omitted JSON-RPC 2.0 marker".to_owned());
+        }
+        return Ok(message);
+    }
+}
+
+fn supported_mcp_protocol(value: &str) -> bool {
+    matches!(
+        value,
+        "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25"
+    )
+}
+
+fn safe_json_summary(_value: &Value) -> &'static str {
+    "worker reported a tool error; details are withheld"
 }
 
 #[cfg(unix)]
@@ -580,7 +903,7 @@ mod tests {
         let temp = tempdir().unwrap();
         let binary = executable(
             temp.path(),
-            "#!/bin/sh\nif [ \"$1\" = \"mcp\" ]; then while IFS= read -r line; do case \"$line\" in *'\"id\":1'* ) printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"serverInfo\":{\"name\":\"fixture\"}}}' ;; esac; done; else exit 2; fi\n",
+            "#!/bin/sh\nif [ \"$1\" = \"mcp\" ]; then while IFS= read -r line; do case \"$line\" in *'\"id\":1'*) printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-11-25\",\"serverInfo\":{\"name\":\"fixture\"}}}' ;; *'\"id\":2'*) printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"nip_acquire\",\"description\":\"nip-acquire-v1 fixture\"}]}}' ;; esac; done; else exit 2; fi\n",
         );
         let worker = AcquisitionSupervisor::start(&binary, temp.path()).unwrap();
         assert_eq!(worker.status().state, "ready");
@@ -595,7 +918,7 @@ mod tests {
         let temp = tempdir().unwrap();
         let binary = executable(
             temp.path(),
-            "#!/bin/sh\nif [ \"$1\" = \"mcp\" ]; then read line; printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}'; read line; exit 7; else exit 2; fi\n",
+            "#!/bin/sh\nif [ \"$1\" = \"mcp\" ]; then read line; printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-11-25\"}}'; read line; read line; printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"nip_acquire\",\"description\":\"nip-acquire-v1 fixture\"}]}}'; exit 7; else exit 2; fi\n",
         );
         let worker = AcquisitionSupervisor::start(&binary, temp.path()).unwrap();
         thread::sleep(Duration::from_millis(50));

@@ -1,4 +1,6 @@
 pub mod acquisition;
+pub mod acquisition_coordinator;
+pub mod acquisition_jobs;
 pub mod asr;
 pub mod comfy;
 pub mod comfy_discovery;
