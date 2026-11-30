@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { homedir } from 'node:os'
 import { resolve } from 'node:path'
@@ -40,6 +40,46 @@ if (existsSync(runRoot) || existsSync(dataDir)) {
   throw new Error(`Refusing to reuse or delete existing NIP E2E data: ${runRoot}`)
 }
 
+// The binding journey needs one deterministic worker profile whose matching
+// NIP source can be created without a subscription or fetch. The wrapper only
+// amends `init` output for this fresh E2E lake; all other worker operations are
+// delegated unchanged to the real subordinate binary.
+mkdirSync(runRoot, { recursive: true })
+const bindingProfile = {
+  site_id: 'nip-e2e-binding-profile',
+  display_name: 'NIP E2E binding-only podcast profile',
+  kind: 'podcast',
+  enabled: true,
+  poll_interval_min: 60,
+  feed_url: 'https://nip-e2e-binding.test/feed.xml',
+  source_seed_status: 'fixture_only',
+  schedule_seed_status: 'fixture_only',
+  credential_status: 'not_required',
+}
+const wrapperRoot = resolve(root, 'playwright/.data/nip/.worker-wrappers')
+mkdirSync(wrapperRoot, { recursive: true })
+const scraperWrapper = resolve(wrapperRoot, `${runId}.mjs`)
+writeFileSync(scraperWrapper, `#!/usr/bin/env node
+import { spawn, spawnSync } from 'node:child_process'
+const binary = ${JSON.stringify(scraperBin)}
+const args = process.argv.slice(2)
+if (args[0] === 'init') {
+  const result = spawnSync(binary, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: process.env })
+  if (result.stderr) process.stderr.write(result.stderr)
+  if (result.status !== 0) process.exit(result.status ?? 1)
+  const inventory = JSON.parse(result.stdout)
+  inventory.site_inventory ??= []
+  inventory.site_inventory = inventory.site_inventory.filter((site) => site.site_id !== 'nip-e2e-binding-profile')
+  inventory.site_inventory.push(${JSON.stringify(bindingProfile)})
+  process.stdout.write(JSON.stringify(inventory))
+} else {
+  const child = spawn(binary, args, { stdio: 'inherit', env: process.env })
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal))
+  child.on('exit', (code, signal) => process.exit(code ?? (signal ? 1 : 0)))
+}
+`)
+chmodSync(scraperWrapper, 0o755)
+
 const child = spawn(cargo, ['run', '-p', 'nip-engine', '--', '--transport', 'http', '--bind', '127.0.0.1:8794'], {
   cwd: root,
   env: {
@@ -47,7 +87,7 @@ const child = spawn(cargo, ['run', '-p', 'nip-engine', '--', '--transport', 'htt
     ...(testTranscript ? { NIP_TEST_TRANSCRIPT: testTranscript } : {}),
     NIP_TEST_MODE: '1',
     NIP_LAKE_DIR: lakeDir,
-    FINA_SCRAPER_BIN: scraperBin,
+    FINA_SCRAPER_BIN: scraperWrapper,
     DATABASE_URL: '',
     VECTOR_DB_URL: '',
     NIP_COMFYUI_URL: '',
@@ -61,4 +101,7 @@ const child = spawn(cargo, ['run', '-p', 'nip-engine', '--', '--transport', 'htt
 const stop = (signal) => child.kill(signal)
 process.on('SIGTERM', () => stop('SIGTERM'))
 process.on('SIGINT', () => stop('SIGINT'))
-child.on('exit', (code, signal) => process.exit(code ?? (signal ? 1 : 0)))
+child.on('exit', (code, signal) => {
+  try { unlinkSync(scraperWrapper) } catch {}
+  process.exit(code ?? (signal ? 1 : 0))
+})

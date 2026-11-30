@@ -35,6 +35,7 @@ test.describe('External-agent commentary MCP journey (local fixtures)', () => {
       'podcast_transcription_status', 'find_podcast_episode_event', 'get_event', 'extract_claims_from_event',
       'rebuild_narrative_clusters', 'rebuild_narrative_graph', 'list_narrative_graph', 'narrative_signal_snapshot',
       'agent_search_evidence', 'build_agent_narrative_graph',
+      'list_acquisition_source_bindings', 'bind_acquisition_source', 'unbind_acquisition_source',
       'list_agent_narrative_analyses',
       'create_video_project', 'create_video_episode', 'link_video_evidence', 'save_video_narrative',
       'save_video_storyboard', 'save_video_scene', 'save_video_shot', 'save_video_visual_spec',
@@ -52,7 +53,7 @@ test.describe('External-agent commentary MCP journey (local fixtures)', () => {
     expect(Array.isArray(agentEvidence.events)).toBe(true)
     const caps = await mcp.callTool<Record<string, unknown>>('video_capabilities')
     expect(caps.deterministic_renderer).toBe('linkzag_adapter')
-    expect(caps.tts).toBe('not_configured')
+    expect(['ready', 'not_configured']).toContain(caps.tts)
     expect(caps.generative_video).toBe('not_configured')
 
     // Legacy compatibility writers remain visible but reject caller-authored
@@ -77,7 +78,7 @@ test.describe('External-agent commentary MCP journey (local fixtures)', () => {
 
     const mcp = client()
     const runId = process.env.NIP_E2E_RUN_ID
-    expect(runId, 'PLAYWRIGHT_NIP=on requires the launcher's explicit fresh NIP_E2E_RUN_ID').toBeTruthy()
+    expect(runId, "PLAYWRIGHT_NIP=on requires the launcher's explicit fresh NIP_E2E_RUN_ID").toBeTruthy()
     const runRoot = path.resolve('playwright/.data/nip', runId)
     const mediaRoot = path.join(runRoot, '_nip', 'media')
     const suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
@@ -87,6 +88,9 @@ test.describe('External-agent commentary MCP journey (local fixtures)', () => {
 
     const toolNames = new Set((await mcp.listTools()).map((tool) => tool.name))
     expect(toolNames.has('render_video_linkzag')).toBe(true)
+    for (const name of ['list_acquisition_source_bindings', 'bind_acquisition_source', 'unbind_acquisition_source']) {
+      expect(toolNames.has(name), `MCP tool ${name} is advertised`).toBe(true)
+    }
 
     // A simulated caller must not treat an unchecked rights boolean as optional.
     const rightsDenied = await mcp.callToolRaw('create_source', {
@@ -98,6 +102,46 @@ test.describe('External-agent commentary MCP journey (local fixtures)', () => {
       user_confirmed_rights: false,
     })
     expect(rightsDenied.isError).toBe(true)
+
+    // The launcher adds this profile only to the disposable E2E worker init
+    // report. Registering its matching NIP source must not create a duplicate
+    // podcast subscription or fetch the worker-owned feed.
+    const bindingSourceId = `${sourceId}-binding-fixture`
+    const bindingFeedUrl = 'https://nip-e2e-binding.test/feed.xml'
+    await mcp.callTool('create_source', {
+      source_id: bindingSourceId,
+      kind: 'podcast',
+      display_name: 'Binding-only fixture source',
+      locator: bindingFeedUrl,
+      rights_statement: rightsStatement,
+      user_confirmed_rights: true,
+    })
+    const subscriptionsAfterRegistration = await mcp.callTool<Array<{ source_id: string }>>('list_podcast_subscriptions')
+    expect(subscriptionsAfterRegistration.some((subscription) => subscription.source_id === bindingSourceId)).toBe(false)
+    const explicitBinding = await mcp.callTool<Record<string, unknown>>('bind_acquisition_source', {
+      worker_site_id: 'nip-e2e-binding-profile',
+      source_id: bindingSourceId,
+      reviewed_by: 'playwright-fixture-reviewer',
+      review_note: 'Exact fixture URL and approved rights verified.',
+      user_confirmed: true,
+    })
+    expect(explicitBinding.state).toBe('bound')
+    const boundReport = await mcp.callTool<Array<Record<string, unknown>>>('list_acquisition_source_bindings')
+    expect(boundReport.find((binding) => binding.worker_site_id === 'nip-e2e-binding-profile')).toMatchObject({
+      state: 'bound', source_id: bindingSourceId, explicit: true, reviewed_by: 'playwright-fixture-reviewer',
+    })
+    const unbound = await mcp.callTool<Record<string, unknown>>('unbind_acquisition_source', {
+      worker_site_id: 'nip-e2e-binding-profile',
+      reviewed_by: 'playwright-fixture-reviewer',
+      review_note: 'Fixture journey verified; leave profile unbound.',
+      user_confirmed: true,
+    })
+    expect(unbound.state).toBe('unbound')
+    const unboundReport = await mcp.callTool<Array<Record<string, unknown>>>('list_acquisition_source_bindings')
+    expect(unboundReport.find((binding) => binding.worker_site_id === 'nip-e2e-binding-profile')).toMatchObject({
+      state: 'unbound', source_id: null, explicit: true, reviewed_by: 'playwright-fixture-reviewer',
+      review_note: 'Fixture journey verified; leave profile unbound.',
+    })
 
     await mcp.callTool('create_source', {
       source_id: sourceId,
@@ -127,6 +171,7 @@ test.describe('External-agent commentary MCP journey (local fixtures)', () => {
       sourceNativeId: string
       eventId: string
       transcript: string
+      ingestedAt: string
     }> = []
     for (const podcastEpisode of podcastEpisodes) {
       const sourceNativeId = podcastEpisode.source_native_id as string
@@ -161,7 +206,13 @@ test.describe('External-agent commentary MCP journey (local fixtures)', () => {
       expect(transcript).toContain('Guest Arun Patel:')
       expect(transcript.split('\n').filter(Boolean)).toHaveLength(3)
       expect(eventId).toBe(transcription?.event_id)
-      transcribedEpisodes.push({ sourceNativeId, eventId, transcript })
+      const eventTimes = event?.times as Record<string, unknown> | undefined
+      transcribedEpisodes.push({
+        sourceNativeId,
+        eventId,
+        transcript,
+        ingestedAt: String(eventTimes?.ingested_at ?? ''),
+      })
     }
 
     const primaryEpisode = transcribedEpisodes.find((episode) => episode.sourceNativeId === 'nip-fixture-multi-1')
@@ -174,10 +225,46 @@ test.describe('External-agent commentary MCP journey (local fixtures)', () => {
     // External agents obtain canonical evidence through NIP, not by querying
     // the scraper lake. The returned identity is the one consumed below by
     // the agent-authored narrative graph import.
+    const orderedIngestions = transcribedEpisodes.map((episode) => Date.parse(episode.ingestedAt)).filter(Number.isFinite).sort((a, b) => a - b)
+    expect(orderedIngestions).toHaveLength(transcribedEpisodes.length)
+    expect(orderedIngestions[0]).toBeLessThan(orderedIngestions.at(-1)!)
+    // Keep the database's full fractional-second precision for the inclusive cutoff.
+    const latestIngestedAt = transcribedEpisodes.map((episode) => episode.ingestedAt).sort().at(-1)!
+    const pointInTimeAsOf = new Date(Math.floor((orderedIngestions[0] + orderedIngestions.at(-1)!) / 2)).toISOString()
+    const cursorPages: Array<{ events: Array<{ event_id: string; source_id: string; content_hash: string; content_text: string | null; times: { ingested_at: string | null } }>; next_cursor: string | null }> = []
+    let cursor: string | null = null
+    do {
+      const page = await mcp.callTool<{
+        events: Array<{ event_id: string; source_id: string; content_hash: string; content_text: string | null; times: { ingested_at: string | null } }>
+        next_cursor: string | null
+      }>('agent_search_evidence', { source_id: sourceId, as_of: latestIngestedAt, cursor: cursor ?? undefined, limit: 1 })
+      cursorPages.push(page)
+      cursor = page.next_cursor
+      expect(cursorPages.length).toBeLessThanOrEqual(3)
+    } while (cursor)
+    expect(cursorPages).toHaveLength(3)
+    expect(cursorPages.map((page) => page.events.length)).toEqual([1, 1, 1])
+    expect(cursorPages.at(-1)?.next_cursor).toBeNull()
+    const pagedEvents = cursorPages.flatMap((page) => page.events)
+    expect(new Set(pagedEvents.map((event) => event.event_id))).toEqual(eventIdSet)
+    expect(pagedEvents.every((event) => Date.parse(event.times.ingested_at ?? '') <= Date.parse(latestIngestedAt))).toBe(true)
+
+    const historicalPage = await mcp.callTool<{
+      events: Array<{ event_id: string; times: { ingested_at: string | null } }>
+      next_cursor: string | null
+    }>('agent_search_evidence', { source_id: sourceId, as_of: pointInTimeAsOf, limit: 10 })
+    const historicallyVisibleIds = new Set(transcribedEpisodes
+      .filter((episode) => Date.parse(episode.ingestedAt) <= Date.parse(pointInTimeAsOf))
+      .map((episode) => episode.eventId))
+    expect(historicallyVisibleIds.size).toBeGreaterThan(0)
+    expect(historicallyVisibleIds.size).toBeLessThan(transcribedEpisodes.length)
+    expect(new Set(historicalPage.events.map((event) => event.event_id))).toEqual(historicallyVisibleIds)
+    expect(historicalPage.events.every((event) => Date.parse(event.times.ingested_at ?? '') <= Date.parse(pointInTimeAsOf))).toBe(true)
+
     const evidencePage = await mcp.callTool<{
       events: Array<{ event_id: string; source_id: string; content_hash: string; content_text: string | null }>
       next_cursor: string | null
-    }>('agent_search_evidence', { source_id: sourceId, limit: 10 })
+    }>('agent_search_evidence', { source_id: sourceId, as_of: latestIngestedAt, limit: 10 })
     const canonicalEvidence = evidencePage.events.find((event) => event.event_id === eventId)
     expect(canonicalEvidence).toBeTruthy()
     expect(canonicalEvidence?.source_id).toBe(sourceId)

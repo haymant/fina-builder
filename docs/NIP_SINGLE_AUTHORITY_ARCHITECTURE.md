@@ -237,9 +237,34 @@ and never queries or writes the scraper lake directly.
 
 Direct scraper query tools remain compatibility/diagnostic reads only; they are not part of the
 external-agent canonical evidence path and no competing scraper write path was introduced.
-No data was migrated, copied, rewritten, or deleted. Remaining Phase 6 work includes completing
-the broader Playwright setup/evidence journeys and auditing any other external-agent operations
-that still need an explicit NIP route.
+No data was migrated, copied, rewritten, or deleted. The previously listed Phase 6 and Phase 3
+closure items are verified below; no Phase 7 migration was started.
+
+### Phase 6 continuation — Phase 3 ownership gaps closed
+
+**Delivered:** Narrative source registration, edits, and lifecycle controls route through NIP.
+Schedule status and lifecycle reflect NIP-owned subscriptions; legacy scraper schedules and
+storage remain read-only diagnostics. Worker site IDs cannot collide with NIP source IDs. A
+canonical NIP podcast source may refer to a worker-listed feed for explicit binding without
+creating a duplicate subscription or triggering a fetch. The acquisition-binding diagnostics
+panel is read-only and distinguishes bound, unresolved/stale, ambiguous, and unbound worker
+profiles while exposing review provenance.
+
+**External-agent and fixture evidence:** NIP advertises binding discovery plus explicit audited
+bind/unbind operations. Fixture-backed Rust tests verify worker-listed podcast registration,
+no subscription/fetch side effect, and binding review provenance. A direct `nip-store` test
+verifies stable cursor pagination, no empty terminal page, and ingestion-time `as_of` filtering.
+The external-agent Playwright journey passes both tests, covering tool discovery, binding and
+unbind provenance, no duplicate subscription, cursor/as-of evidence search, and native QA-gated
+preview export against a fresh disposable NIP store.
+
+**Verification:** `cargo test -p nip-engine -p nip-store` passes 138 engine library, 17 engine
+binary, and 48 store tests; targeted `cargo fmt` checks pass. Frontend verification passes 14
+narrative test files / 109 tests and `npm run build` (existing large-chunk warning). Both
+external-agent Playwright tests pass. Workspace-wide rustfmt still reports pre-existing
+formatting differences under `modules/riga`; no RIGA files were changed. Existing Rust
+unused-import/dead-code warnings remain. All E2E data was disposable; no legacy data migration
+or mutation occurred. The working tree remains uncommitted and unpushed.
 
 ### Phase 7 — Reconcile legacy data and choose physical consolidation (separate migration project)
 
@@ -261,6 +286,11 @@ that still need an explicit NIP route.
 - Test fixtures and temporary stores only. Avoid live provider credentials and production source probes.
 - At every phase gate, report exact files/changes, tests (including blocked/unverified gates), and data-safety status; commit and push the completed phase as the user instructed, then deliver the next-phase handoff and stop before proceeding further.
 
-## Phase-gate handoff prompt
+## Historical phase-gate handoff prompt (superseded below)
 
 > **Next phase: Phase 6 — One NIP-facing UI and tool surface.** Route narrative product journeys through the NIP APIs for retained evidence and Phase 5 claim/entity/feature records. Preserve the explicit review and resolution gates; do not create an automatic worker write path or infer ticker/instrument mappings. Phase 5 has not authorized legacy migration/conversion, scraper-lake mutation, TradeAC writes, qlib export, or predictive-signal claims. Review the Phase 5 handoff before proceeding.
+
+
+## Current handoff boundary — 2026-11-30
+
+Phase 6 is closed for this continuation, including the remaining Phase 3 source/schedule ownership and binding-diagnostics gaps. Phase 7 data migration is explicitly out of scope and was not started. Do not migrate, reconcile, copy, rewrite, or delete legacy NIP/scraper data unless separately requested and approved. The working tree is uncommitted and unpushed; stop here for user review.

@@ -707,7 +707,9 @@ mod tests {
     fn temporary_output_path_uses_safe_job_identifier() {
         let temp = tempdir().unwrap();
         let path = prepare_temp_output_path(temp.path(), "job_123-try2", &profile()).unwrap();
-        assert!(path.starts_with(temp.path()));
+        let canonical_root = fs::canonicalize(temp.path()).unwrap();
+        let canonical_parent = fs::canonicalize(path.parent().unwrap()).unwrap();
+        assert!(canonical_parent.starts_with(canonical_root));
         assert_eq!(path.file_name().unwrap(), "export.tmp.mp4");
         assert!(matches!(
             prepare_temp_output_path(temp.path(), "../escape", &profile()),

@@ -1,6 +1,6 @@
 import { nip } from '../../api/nipTransport'
 import { toSnakeKeys } from '../../api/keyCase'
-import type { NipAgentNarrativeGraphImport, NipAsrStatus, NipBacktestEvidence, NipCapabilities, NipClaim, NipComfyWorkspaceReport, NipEditorialCandidate, NipEditorialReviewAudit, NipEpisodeEventLookup, NipEmbeddingManifest, NipEpisodePage, NipEtfMapping, NipEventSearchPage, NipExtractionStatus, NipHealth, NipMediaArtifact, NipNarrativeCluster, NipNarrativeGraph, NipNarrativeSignalSnapshot, NipPodcastEpisode, NipPodcastSubscription, NipProviderConsent, NipProviderStatus, NipResourceStatus, NipSemanticResult, NipSource, NipSourceKind, NipSourceState, NipThesis, NipTranscript, NipTranscriptionJob } from './types'
+import type { NipAcquisitionSourceBinding, NipAgentNarrativeGraphImport, NipAsrStatus, NipBacktestEvidence, NipCapabilities, NipClaim, NipComfyWorkspaceReport, NipEditorialCandidate, NipEditorialReviewAudit, NipEpisodeEventLookup, NipEmbeddingManifest, NipEpisodePage, NipEtfMapping, NipEventSearchPage, NipExtractionStatus, NipHealth, NipMediaArtifact, NipNarrativeCluster, NipNarrativeGraph, NipNarrativeSignalSnapshot, NipPodcastEpisode, NipPodcastSubscription, NipProviderConsent, NipProviderStatus, NipResourceStatus, NipSemanticResult, NipSource, NipSourceKind, NipSourceState, NipThesis, NipTranscript, NipTranscriptionJob } from './types'
 
 function fromTransport<T>(value: unknown): T {
   return toSnakeKeys(value) as T
@@ -47,6 +47,7 @@ export const narrativeApi = {
       user_confirmed_rights: args.userConfirmedRights,
     }).then((value) => fromTransport<Record<string, unknown>>(value)),
   listSources: (includeRemoved = true) => nip.callTool('list_sources', { include_removed: includeRemoved }).then((value) => fromTransport<NipSource[]>(value)),
+  listAcquisitionSourceBindings: () => nip.callTool('list_acquisition_source_bindings').then((value) => fromTransport<NipAcquisitionSourceBinding[]>(value)),
   createSource: (args: { sourceId: string; kind: NipSourceKind; displayName: string; locator?: string | null; rightsStatement: string; userConfirmedRights: boolean; topics?: string[]; pollIntervalMinutes?: number; perScanLimit?: number; notes?: string }) =>
     nip.callTool('create_source', {
       source_id: args.sourceId,
@@ -72,6 +73,7 @@ export const narrativeApi = {
       sync: args.sync,
     }).then((value) => fromTransport<NipSource>(value)),
   setSourceState: (sourceId: string, state: NipSourceState) => nip.callTool('set_source_state', { source_id: sourceId, state }).then((value) => fromTransport<NipSource>(value)),
+  setPodcastSubscriptionState: (sourceId: string, state: NipSourceState) => nip.callTool('set_podcast_subscription_state', { source_id: sourceId, state }).then((value) => fromTransport<{ source_id: string; state: string }>(value)),
   deleteSource: (sourceId: string) => nip.callTool('delete_source', { source_id: sourceId, user_confirmed: true }).then((value) => fromTransport<{ source_id: string; deleted: boolean }>(value)),
   transcribePodcastEpisode: (args: { sourceId: string; sourceNativeId?: string | null; canonicalUrl?: string | null }) =>
     nip.callTool('transcribe_podcast_episode', {

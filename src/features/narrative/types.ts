@@ -238,6 +238,22 @@ export interface NipPodcastSubscription {
   consecutive_failures: number
 }
 
+export type NipAcquisitionBindingState = 'bound' | 'unresolved' | 'ambiguous' | 'unbound'
+
+/** NIP's read-only report for an observed worker profile and any reviewed mapping. */
+export interface NipAcquisitionSourceBinding {
+  worker_site_id: string
+  worker_kind: string
+  worker_locator: string | null
+  source_id: string | null
+  state: NipAcquisitionBindingState
+  match_basis: string | null
+  detail: string
+  explicit: boolean
+  reviewed_by: string | null
+  review_note: string | null
+}
+
 export interface NipPodcastEpisode {
   source_id: string
   source_native_id: string | null

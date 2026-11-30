@@ -2916,7 +2916,8 @@ impl Store {
     }
 
     pub fn search_events(&self, query: &EventSearchQuery) -> Result<EventSearchPage, StoreError> {
-        let limit = query.limit.clamp(1, 200) as i64;
+        let limit = query.limit.clamp(1, 200) as usize;
+        let query_limit = (limit + 1) as i64;
         let cursor = query.cursor.as_deref().unwrap_or("");
         let mut statement = self.connection.prepare(
             "SELECT event_id, source_id, source_native_id, canonical_url, content_hash,
@@ -2939,12 +2940,16 @@ impl Store {
                 text,
                 query.as_of,
                 query.as_of,
-                limit
+                query_limit
             ],
             raw_event_from_row,
         )?;
-        let events = rows.collect::<duckdb::Result<Vec<_>>>()?;
-        let next_cursor = (events.len() == limit as usize)
+        let mut events = rows.collect::<duckdb::Result<Vec<_>>>()?;
+        let has_more = events.len() > limit;
+        if has_more {
+            events.truncate(limit);
+        }
+        let next_cursor = has_more
             .then(|| {
                 events
                     .last()
@@ -8241,6 +8246,108 @@ mod tests {
     };
     use std::collections::BTreeMap;
     use tempfile::tempdir;
+
+    #[test]
+    fn event_search_cursor_pages_and_as_of_filter_are_stable() {
+        let temp = tempdir().unwrap();
+        let mut store = Store::open(temp.path().join("nip.duckdb")).unwrap();
+        let source_id = SourceId::new("pagination-fixture").unwrap();
+        let ingestion_times = [
+            "2026-11-01T00:00:00Z",
+            "2026-11-03T00:00:00Z",
+            "2026-11-05T00:00:00Z",
+        ];
+        for (index, ingested_at) in ingestion_times.iter().enumerate() {
+            let event = store
+                .import_local_event(
+                    &LocalEventImport {
+                        source_id: source_id.clone(),
+                        source_display_name: "Pagination fixture".into(),
+                        source_native_id: Some(format!("native-{index}")),
+                        canonical_url: None,
+                        title: Some(format!("Fixture item {index}")),
+                        content_text: format!("Pagination evidence item {index}."),
+                        published_at: None,
+                        source_updated_at: None,
+                        rights_statement: "Synthetic test fixture".into(),
+                        user_confirmed_rights: true,
+                        extraction_tier: None,
+                        review_status: None,
+                    },
+                    "2026-11-01T00:00:00Z".parse().unwrap(),
+                )
+                .unwrap();
+            store
+                .connection
+                .execute(
+                    "UPDATE nip_events SET ingested_at = ? WHERE event_id = ?",
+                    params![
+                        ingested_at.parse::<DateTime<Utc>>().unwrap(),
+                        event.event_id.as_str()
+                    ],
+                )
+                .unwrap();
+        }
+
+        let expected_ids = store
+            .search_events(&EventSearchQuery {
+                text: None,
+                source_id: Some(source_id.clone()),
+                as_of: None,
+                cursor: None,
+                limit: 10,
+            })
+            .unwrap()
+            .events
+            .into_iter()
+            .map(|event| event.event_id)
+            .collect::<Vec<_>>();
+        assert_eq!(expected_ids.len(), 3);
+
+        let mut cursor = None;
+        let mut paged_ids = Vec::new();
+        let mut pages = 0;
+        loop {
+            let page = store
+                .search_events(&EventSearchQuery {
+                    text: None,
+                    source_id: Some(source_id.clone()),
+                    as_of: None,
+                    cursor: cursor.clone(),
+                    limit: 1,
+                })
+                .unwrap();
+            pages += 1;
+            assert_eq!(page.events.len(), 1);
+            paged_ids.extend(page.events.into_iter().map(|event| event.event_id));
+            let Some(next_cursor) = page.next_cursor else {
+                break;
+            };
+            cursor = Some(next_cursor);
+        }
+        assert_eq!(
+            pages, 3,
+            "the last full page must not require an empty follow-up request"
+        );
+        assert_eq!(paged_ids, expected_ids);
+
+        let as_of = "2026-11-04T00:00:00Z".parse().unwrap();
+        let historical = store
+            .search_events(&EventSearchQuery {
+                text: None,
+                source_id: Some(source_id),
+                as_of: Some(as_of),
+                cursor: None,
+                limit: 10,
+            })
+            .unwrap();
+        assert_eq!(historical.events.len(), 2);
+        assert!(historical
+            .events
+            .iter()
+            .all(|event| event.times.ingested_at <= as_of));
+        assert!(historical.next_cursor.is_none());
+    }
 
     #[test]
     fn evidence_spans_use_unicode_character_offsets() {

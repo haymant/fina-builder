@@ -290,9 +290,9 @@ impl NipService {
         &self.config
     }
 
-    /// Read-only owner preflight used by transport entry points before network
-    /// work or job creation. Existing compatibility rows remain readable, but
-    /// none of their NIP mutation paths may write while fina-scraper owns the feed.
+    /// Read-only owner preflight used before NIP-owned acquisition or job work.
+    /// Source identity and product lifecycle metadata remain NIP-owned; worker
+    /// feed collisions only prevent duplicate NIP acquisition paths.
     pub fn ensure_nip_owned_source(&self, source_id: &SourceId) -> Result<(), NipError> {
         if self.config.scraper_owns_site_id(source_id.as_str()) {
             return Err(NipError::ScraperOwnsSource);
@@ -985,7 +985,6 @@ impl NipService {
         source_id: &SourceId,
         state: PodcastSubscriptionState,
     ) -> Result<(), NipError> {
-        self.ensure_nip_owned_source(source_id)?;
         let existing = self
             .store
             .subscription(source_id)?
@@ -1489,6 +1488,34 @@ impl NipService {
             self.reject_duplicate_locator(&draft.source_id, locator)?;
         }
 
+        // A worker-listed podcast can be registered as a canonical NIP source
+        // so a reviewer can explicitly bind the worker profile. Do not create
+        // a NIP subscription or fetch it here: the legacy worker schedule must
+        // not become a second acquisition loop.
+        if draft.kind == SourceKind::Podcast
+            && locator.is_some_and(|feed| self.config.scraper_owns_podcast_feed(feed))
+        {
+            let source = NarrativeSource {
+                source_id: draft.source_id.clone(),
+                kind: draft.kind,
+                display_name: display_name.to_owned(),
+                locator: locator.map(str::to_owned),
+                rights_status: "approved".to_owned(),
+                rights_statement: Some(draft.rights_statement.trim().to_owned()),
+                topics: draft.topics.clone(),
+                state: SourceState::Active,
+                poll_interval_minutes: clamp_poll_interval(draft.poll_interval_minutes),
+                per_scan_limit: clamp_per_scan_limit(draft.per_scan_limit),
+                notes: draft.notes.clone(),
+                created_at: now,
+                updated_at: now,
+                event_count: 0,
+                episode_count: 0,
+            };
+            self.store.insert_source(&source)?;
+            return self.source(&source.source_id);
+        }
+
         let defaults = SourceUpdate {
             topics: Some(draft.topics.clone()),
             poll_interval_minutes: draft.poll_interval_minutes,
@@ -1545,7 +1572,7 @@ impl NipService {
         now: DateTime<Utc>,
     ) -> Result<NarrativeSource, NipError> {
         let existing = self.source(source_id)?;
-        self.ensure_nip_owned_source(source_id)?;
+        let has_subscription = self.store.subscription(source_id)?.is_some();
         if existing.state == SourceState::Removed {
             return Err(NipError::SourceNotFound);
         }
@@ -1567,7 +1594,9 @@ impl NipService {
             self.reject_duplicate_locator(source_id, locator)?;
             if existing.kind == SourceKind::Podcast {
                 validate_feed_url(locator).map_err(map_feed_url_error)?;
-                self.ensure_nip_owned_feed_url(locator)?;
+                if has_subscription {
+                    self.ensure_nip_owned_feed_url(locator)?;
+                }
             }
         }
 
@@ -1600,7 +1629,10 @@ impl NipService {
             .is_some_and(|name| name != existing.display_name);
 
         let mut rest = normalised;
-        if existing.kind == SourceKind::Podcast && (locator_changed || name_changed) {
+        if existing.kind == SourceKind::Podcast
+            && has_subscription
+            && (locator_changed || name_changed)
+        {
             let feed_url = rest
                 .locator
                 .clone()
@@ -1633,7 +1665,6 @@ impl NipService {
         state: SourceState,
         now: DateTime<Utc>,
     ) -> Result<NarrativeSource, NipError> {
-        self.ensure_nip_owned_source(source_id)?;
         self.source(source_id)?;
         if !self.store.set_source_state(source_id, state, now)? {
             // Already in the requested state is still a success.
@@ -1643,7 +1674,6 @@ impl NipService {
     }
 
     pub fn delete_source(&mut self, source_id: &SourceId) -> Result<(), NipError> {
-        self.ensure_nip_owned_source(source_id)?;
         self.source(source_id)?;
         let events = self.store.delete_source(source_id)?;
         if events > 0 {
@@ -3815,7 +3845,7 @@ mod tests {
     }
 
     #[test]
-    fn scraper_owned_compatibility_podcast_stays_readable_but_cannot_be_mutated_or_refetched() {
+    fn scraper_owned_compatibility_podcast_stays_readable_and_nip_managed_without_refetching() {
         struct CountingAudioClient(std::sync::atomic::AtomicUsize);
         impl podcast::AudioClient for CountingAudioClient {
             fn fetch(
@@ -3866,8 +3896,6 @@ mod tests {
             .store
             .record_discovered_episodes(std::slice::from_ref(&episode))
             .unwrap();
-        let source_before = service.source(&source_id).unwrap();
-        let subscription_before = service.store.subscription(&source_id).unwrap().unwrap();
         let episodes_before = service.podcast_episodes(&source_id).unwrap();
         let feed_client = FixtureFeedClient::default();
         let audio_client = CountingAudioClient(std::sync::atomic::AtomicUsize::new(0));
@@ -3878,31 +3906,30 @@ mod tests {
             service.refresh_podcast_feed(&source_id, &feed_client, now),
             Err(NipError::ScraperOwnsPodcastFeed)
         ));
-        assert!(matches!(
-            service.update_source(
+        let updated = service
+            .update_source(
                 &source_id,
                 &SourceUpdate {
-                    display_name: Some("must not change".into()),
+                    display_name: Some("NIP-managed compatibility name".into()),
                     ..Default::default()
                 },
                 &feed_client,
                 false,
                 now,
-            ),
-            Err(NipError::ScraperOwnsPodcastFeed)
-        ));
-        assert!(matches!(
-            service.set_source_state(&source_id, SourceState::Paused, now),
-            Err(NipError::ScraperOwnsPodcastFeed)
-        ));
-        assert!(matches!(
-            service.set_podcast_subscription_state(&source_id, PodcastSubscriptionState::Paused),
-            Err(NipError::ScraperOwnsPodcastFeed)
-        ));
-        assert!(matches!(
-            service.delete_source(&source_id),
-            Err(NipError::ScraperOwnsPodcastFeed)
-        ));
+            )
+            .unwrap();
+        assert_eq!(updated.display_name, "NIP-managed compatibility name");
+        assert_eq!(updated.locator.as_deref(), Some(feed_url));
+        service
+            .set_source_state(&source_id, SourceState::Paused, now)
+            .unwrap();
+        assert_eq!(
+            service.source(&source_id).unwrap().state,
+            SourceState::Paused
+        );
+        service
+            .set_podcast_subscription_state(&source_id, PodcastSubscriptionState::Active)
+            .unwrap();
         assert!(matches!(
             service.transcribe_podcast_episode_from_enclosure(
                 &episode,
@@ -3923,14 +3950,136 @@ mod tests {
             0,
             "no publisher transcript/audio request may run"
         );
-        assert_eq!(service.source(&source_id).unwrap(), source_before);
+        let updated_source = service.source(&source_id).unwrap();
         assert_eq!(
-            service.store.subscription(&source_id).unwrap().unwrap(),
-            subscription_before
+            updated_source.display_name,
+            "NIP-managed compatibility name"
         );
+        assert_eq!(updated_source.state, SourceState::Active);
+        let updated_subscription = service.store.subscription(&source_id).unwrap().unwrap();
+        assert_eq!(updated_subscription.feed_url, feed_url);
+        assert_eq!(
+            updated_subscription.show_name,
+            "NIP-managed compatibility name"
+        );
+        assert_eq!(updated_subscription.state, PodcastSubscriptionState::Active);
         assert_eq!(
             service.podcast_episodes(&source_id).unwrap(),
             episodes_before
+        );
+    }
+
+    #[test]
+    fn worker_listed_podcast_registration_and_explicit_binding_are_fixture_backed() {
+        let temp = tempdir().unwrap();
+        let root = temp.path();
+        let mut config = NipConfig::resolve(
+            &BTreeMap::from([(
+                "NIP_LAKE_DIR".to_owned(),
+                root.join("lake").to_string_lossy().into_owned(),
+            )]),
+            root,
+            None,
+            true,
+        )
+        .unwrap();
+        config
+            .set_acquisition_site_profiles(vec![acquisition::AcquisitionSiteProfile {
+                site_id: "fixture-worker-podcast".into(),
+                display_name: "Fixture worker podcast".into(),
+                kind: "podcast".into(),
+                enabled: true,
+                poll_interval_min: 60,
+                feed_url: Some("https://fixture.test/worker-feed.xml".into()),
+                source_seed_status: "observed".into(),
+                schedule_seed_status: "observed".into(),
+                credential_status: "not_required".into(),
+            }])
+            .unwrap();
+        let mut service = NipService::open(config).unwrap();
+        let now: DateTime<Utc> = "2026-11-28T00:00:00Z".parse().unwrap();
+        let source_id = SourceId::new("fixture-worker-source").unwrap();
+        let feed_client = FixtureFeedClient::default();
+        let source = service
+            .create_source(
+                SourceDraft {
+                    source_id: source_id.clone(),
+                    kind: SourceKind::Podcast,
+                    display_name: "Fixture NIP source".into(),
+                    locator: Some("https://fixture.test/worker-feed.xml".into()),
+                    rights_statement: "Fixture rights reviewed for test only".into(),
+                    topics: vec!["fixture".into()],
+                    poll_interval_minutes: Some(60),
+                    per_scan_limit: Some(10),
+                    notes: None,
+                },
+                true,
+                &feed_client,
+                now,
+            )
+            .unwrap();
+
+        assert_eq!(source.source_id, source_id);
+        assert!(service.store.subscription(&source_id).unwrap().is_none());
+        assert_eq!(
+            feed_client.call_count(),
+            0,
+            "registration must not fetch the worker feed"
+        );
+        let initial_binding = service
+            .acquisition_source_bindings()
+            .unwrap()
+            .into_iter()
+            .find(|binding| binding.worker_site_id == "fixture-worker-podcast")
+            .unwrap();
+        assert_eq!(initial_binding.state, "bound");
+        assert!(!initial_binding.explicit);
+
+        let reviewed = service
+            .bind_acquisition_source(
+                "fixture-worker-podcast",
+                source_id.clone(),
+                "fixture-reviewer",
+                Some("fixture locator and rights checked"),
+                true,
+            )
+            .unwrap();
+        assert_eq!(reviewed.state, "bound");
+        assert!(service
+            .acquisition_source_bindings()
+            .unwrap()
+            .iter()
+            .any(|binding| binding.worker_site_id == "fixture-worker-podcast"
+                && binding.explicit
+                && binding.reviewed_by.as_deref() == Some("fixture-reviewer")));
+
+        service
+            .unbind_acquisition_source(
+                "fixture-worker-podcast",
+                "fixture-reviewer",
+                Some("fixture journey completed"),
+                true,
+            )
+            .unwrap();
+        let final_binding = service
+            .acquisition_source_bindings()
+            .unwrap()
+            .into_iter()
+            .find(|binding| binding.worker_site_id == "fixture-worker-podcast")
+            .unwrap();
+        assert_eq!(final_binding.state, "unbound");
+        assert_eq!(
+            final_binding.reviewed_by.as_deref(),
+            Some("fixture-reviewer")
+        );
+        assert_eq!(
+            final_binding.review_note.as_deref(),
+            Some("fixture journey completed")
+        );
+        assert_eq!(
+            feed_client.call_count(),
+            0,
+            "binding review must not fetch the worker feed"
         );
     }
 

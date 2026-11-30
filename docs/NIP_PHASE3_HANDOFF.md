@@ -2,7 +2,7 @@
 
 ## Current checkpoint
 
-The Phase 3 explicit source-identity and schedule-ownership slice is complete. NIP remains the only product authority and the only process-lifetime scheduler. This handoff is the commit/push checkpoint; later Phase 4 ingestion work must not begin until this slice is accepted.
+The Phase 3 source-identity and schedule-ownership gaps are closed in this working tree as part of the Phase 6 continuation. NIP remains the only product authority and the only process-lifetime scheduler. Phase 4/5 work is already present upstream; this note records the verified Phase 3 closure and Phase 6 surface changes without starting Phase 7 migration. The working tree remains uncommitted and unpushed.
 
 The checkpoint includes:
 
@@ -12,6 +12,8 @@ The checkpoint includes:
 - Explicit `bound`, `unresolved`, and `ambiguous` binding states.
 - No worker site ID is treated as a NIP source ID.
 - No worker profile creates a source, grants rights, or changes canonical NIP data.
+- A read-only diagnostics view reports bound, unresolved/stale, ambiguous, and unbound profiles with review provenance.
+- A NIP source may reference a worker-listed feed for explicit binding without creating a duplicate subscription or fetching it; worker site-ID collisions are rejected.
 - NIP-owned source lifecycle, subscription state, poll interval, refresh, and manual trigger paths remain the only product schedule operations.
 - NIP's in-process scheduler remains the only process-lifetime scheduler; it reads NIP subscription state and does not start or mutate the scraper scheduler.
 - Temporary-root inventory coverage and exact-feed/unresolved binding tests.
@@ -20,9 +22,13 @@ The checkpoint includes:
 - Stale or missing-profile explicit records remain unresolved in the read-only binding report; they do not silently recreate or retain source authority.
 - Artifact review in `docs/PHASE3_ARTIFACT_READINESS.md`.
 
-## Important verification limitation
+## Verified status on the selected Mac
 
-`git diff --check` and `node --check scripts/start-nip-e2e.mjs` pass. The Rust test command is blocked before compiling `nip-engine` because this sandbox has Cargo 1.75.0, while the workspace's RIGA submodule requires the edition-2024 Cargo feature. Do not claim the new Rust tests passed until a compatible toolchain is available.
+- `cargo test -p nip-engine -p nip-store` passes: 138 engine library tests, 17 engine binary tests, and 48 store tests; 0 failed.
+- Targeted `cargo fmt -p nip-engine -- --check` and `cargo fmt -p nip-store -- --check` pass. A workspace-wide fmt check still reports pre-existing formatting differences under `modules/riga`; those files were not changed.
+- Frontend verification passes: 14 narrative test files, 109 tests, and `npm run build` (with the existing large-chunk warning).
+- The external-agent Playwright spec passes both tests, including binding provenance, no duplicate subscription, cursor pagination, `as_of` filtering, and the QA-gated preview export; run duration was 53.7 seconds with a fresh disposable NIP store.
+- `node --check` for the E2E launcher/spec, Playwright test discovery, and `git diff --check` pass. Existing unused-import/dead-code Rust warnings remain unrelated.
 
 ## Data and compatibility safety
 
@@ -40,9 +46,16 @@ The resolver intentionally reports worker profiles without canonical locators as
 
 The persistent binding table is a NIP-owned forward-only migration and does not use scraper YAML or schedules as a write-through store. The binding API supports list, explicit bind, unbind/review, and audit metadata, while legacy acquisition write tools remain outside the product surface.
 
-## Recommended next steps
+## Original pre-resumption next steps (superseded by the verified closeout below)
 
 1. Obtain a compatible Rust toolchain and run `cargo fmt --all` and focused `nip-store`/`nip-engine` tests.
 2. Add the Phase 3 diagnostics view showing bound, unresolved, stale, and unbound profiles without presenting unresolved profiles as active sources.
 3. Exercise the bind/unbind MCP journey against a fixture-backed NIP store and verify no scraper YAML/schedule mutation.
 4. Begin Phase 4 only after the user accepts this commit/push checkpoint: typed worker batch validation and canonical item/event/transcript persistence.
+
+
+## Verified closeout and boundary
+
+As of 2026-11-30, the Phase 3 ownership/diagnostics gaps and the targeted Phase 6 source, schedule, and external-agent evidence surfaces are closed in this working tree. The former recommendations above are retained only as pre-resumption history; the toolchain/test, diagnostics, and fixture-journey items are now complete, while Phase 4 was already implemented upstream.
+
+No Phase 7 data migration was started. Existing NIP, scraper, and TradeAC data roots were not migrated, reconciled, copied, rewritten, or deleted; browser verification used disposable fixtures under `playwright/.data/nip`. The code and documentation changes remain uncommitted and unpushed.

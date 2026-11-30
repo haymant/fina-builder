@@ -26,7 +26,7 @@ export function kindLabel(kind: NipSourceKind): string {
   return KIND_LABELS[kind]
 }
 
-export function AddSourceForm({ onSubmitted, scraperSites = [], scraperInventoryKnown = false }: { onSubmitted: () => Promise<void>; scraperSites?: ScraperSiteInventory[]; scraperInventoryKnown?: boolean }) {
+export function AddSourceForm({ onSubmitted }: { onSubmitted: () => Promise<void> }) {
   const [kind, setKind] = useState<NipSourceKind>('podcast')
   const [sourceId, setSourceId] = useState('')
   const [displayName, setDisplayName] = useState('')
@@ -54,14 +54,14 @@ export function AddSourceForm({ onSubmitted, scraperSites = [], scraperInventory
         userConfirmedRights: confirmed,
         topics: topics.split(',').map((topic) => topic.trim()).filter(Boolean),
         perScanLimit: Number(perScanLimit) || undefined,
-      }, { scraperInventoryKnown, scraperSites })
+      })
       setSourceId('')
       setDisplayName('')
       setLocator('')
       setRightsStatement('')
       setTopics('')
       setConfirmed(false)
-      setMessage(isPodcast ? 'Feed approved and initial sync requested.' : 'Source registered. No fetch ran for this kind yet.')
+      setMessage(isPodcast ? 'Podcast source registered through NIP. Review its subscription or worker-binding status before acquisition.' : 'Source registered through NIP. No fetch ran for this kind yet.')
       await onSubmitted()
     } catch (reason) {
       setMessage(messageOf(reason))
@@ -71,7 +71,7 @@ export function AddSourceForm({ onSubmitted, scraperSites = [], scraperInventory
   }
 
   return (
-    <PanelCard title="Add a source" subtitle="Rights confirmation is required for every kind · podcasts sync immediately" collapsible={false} bodyClassName="narrative-card-body">
+    <PanelCard title="Add a source" subtitle="Rights confirmation is required · NIP decides whether a podcast is directly subscribed or awaits explicit worker binding" collapsible={false} bodyClassName="narrative-card-body">
       <form className="space-y-2" onSubmit={submit} data-testid="add-source-form">
         <label className="block text-[10px] text-muted">Source kind
           <select className="w-full" aria-label="Source kind" value={kind} onChange={(event) => setKind(event.target.value as NipSourceKind)} data-testid="source-kind">
@@ -160,7 +160,6 @@ export function SourceRegistry({ sources, subscriptions = [], scraperSites = [],
   const [message, setMessage] = useState<string | null>(null)
   const visible = sources.filter((source) => showRemoved || source.state !== 'removed')
   const subscriptionBySource = new Map(subscriptions.map((subscription) => [subscription.source_id, subscription]))
-  const scheduleBySite = new Map(scraperSchedules.map((schedule) => [schedule.site_id, schedule]))
   const ownershipFor = (source: NipSource) => narrativeRepository.resolveSourceOwnership({
     source,
     subscription: subscriptionBySource.get(source.source_id),
@@ -174,8 +173,7 @@ export function SourceRegistry({ sources, subscriptions = [], scraperSites = [],
     setMessage(null)
     try {
       const ownership = ownershipFor(source)
-      const schedule = ownership.owner === 'fina-scraper' ? scheduleBySite.get(ownership.reference.siteId) ?? null : null
-      await narrativeRepository.setSourceLifecycle({ ownership, schedule }, state)
+      await narrativeRepository.setSourceLifecycle({ ownership, subscription: subscriptionBySource.get(source.source_id) }, state)
       await onChanged()
     } catch (reason) {
       setMessage(messageOf(reason))
@@ -189,8 +187,7 @@ export function SourceRegistry({ sources, subscriptions = [], scraperSites = [],
     setMessage(null)
     try {
       const ownership = ownershipFor(source)
-      const schedule = ownership.owner === 'fina-scraper' ? scheduleBySite.get(ownership.reference.siteId) ?? null : null
-      await narrativeRepository.deleteSource({ ownership, schedule })
+      await narrativeRepository.deleteSource({ ownership })
       await onChanged()
     } catch (reason) {
       setMessage(messageOf(reason))

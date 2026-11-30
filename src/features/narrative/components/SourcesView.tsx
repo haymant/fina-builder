@@ -6,6 +6,7 @@ import type { NipPodcastSubscription, NipEvent, NipSource, NipSourceKind } from 
 import type { ScraperSchedule, ScraperSiteInventory, ScraperStorage } from '../scraperTypes'
 import { narrativeRepository } from '../repository'
 import { AddSourceForm, EditSourceForm, KIND_LABELS, kindLabel } from './SourceRegistry'
+import { AcquisitionBindingsDiagnostics } from './AcquisitionBindingsDiagnostics'
 
 const FAVOURITES_KEY = 'fina.nip.source-favourites.v1'
 
@@ -93,11 +94,6 @@ export function SourcesView({
     scraperSites: siteInventory,
     scraperInventoryKnown,
   })])), [sources, subscriptionBySource, scraperSchedules, siteInventory, scraperInventoryKnown])
-  const scheduleBySite = useMemo(
-    () => new Map(scraperSchedules.map((schedule) => [schedule.site_id, schedule])),
-    [scraperSchedules],
-  )
-
   useEffect(() => { saveFavourites(favourites) }, [favourites])
 
   const filtered = useMemo(() => {
@@ -151,7 +147,7 @@ export function SourcesView({
     })
   }
 
-  const bulk = async (action: 'pause' | 'resume' | 'remove' | 'run-now') => {
+  const bulk = async (action: 'pause' | 'resume' | 'remove') => {
     const ids = [...selected]
     if (!ids.length) return
     setBusy(true)
@@ -161,18 +157,11 @@ export function SourcesView({
       const actions = ids.flatMap((id) => {
         const ownership = ownershipBySource.get(id)
         if (!ownership) return []
-        const siteId = ownership.owner === 'fina-scraper' ? ownership.reference.siteId : null
-        return [{ ownership, schedule: siteId ? scheduleBySite.get(siteId) ?? null : null }]
+        return [{ ownership, subscription: subscriptionBySource.get(id) }]
       })
-      if (action === 'run-now') {
-        const result = await narrativeRepository.triggerSourcesNow(actions.map(({ ownership }) => ownership))
-        if (!result.triggeredSiteIds.length) throw new Error('None of the selected sources is verified as scraper-owned. NIP-owned sources refresh on the desktop timer; unresolved source IDs are read-only.')
-        setMessage(`Scrape triggered for ${result.triggeredSiteIds.length} fina-scraper site${result.triggeredSiteIds.length === 1 ? '' : 's'}${result.skippedNipSourceCount ? ` · ${result.skippedNipSourceCount} NIP-owned source${result.skippedNipSourceCount === 1 ? '' : 's'} skipped (desktop timer owns those)` : ''}.`)
-      } else {
-        const state = action === 'pause' ? 'paused' : action === 'resume' ? 'active' : 'removed'
-        await narrativeRepository.setSourcesLifecycle(actions, state)
-        setMessage(`${actions.length} source${actions.length === 1 ? '' : 's'} ${action === 'remove' ? 'removed' : action === 'pause' ? 'paused' : 'resumed'} through its authoritative owner.`)
-      }
+      const state = action === 'pause' ? 'paused' : action === 'resume' ? 'active' : 'removed'
+      await narrativeRepository.setSourcesLifecycle(actions, state)
+      setMessage(`${actions.length} source${actions.length === 1 ? '' : 's'} ${action === 'remove' ? 'removed' : action === 'pause' ? 'paused' : 'resumed'} through NIP.`)
       setSelected(new Set())
       await onChanged()
     } catch (reason) {
@@ -185,7 +174,6 @@ export function SourcesView({
 
   const drawerSource = drawerId ? sources.find((source) => source.source_id === drawerId) ?? null : null
   const drawerOwnership = drawerSource ? ownershipBySource.get(drawerSource.source_id) ?? null : null
-  const drawerSchedule = drawerOwnership?.owner === 'fina-scraper' ? scheduleBySite.get(drawerOwnership.reference.siteId) ?? null : null
   const drawerEvents = drawerSource ? events.filter((event) => event.source_id === drawerSource.source_id).slice(0, 5) : []
 
   return (
@@ -208,7 +196,6 @@ export function SourcesView({
             <Button size="sm" variant="outline" disabled={busy} onClick={() => void bulk('pause')} data-testid="sources-bulk-pause">Pause</Button>
             <Button size="sm" variant="outline" disabled={busy} onClick={() => void bulk('resume')} data-testid="sources-bulk-resume">Resume</Button>
             <Button size="sm" variant="outline" disabled={busy} onClick={() => void bulk('remove')} data-testid="sources-bulk-remove">Remove</Button>
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => void bulk('run-now')} data-testid="sources-bulk-run-now">Run now</Button>
             <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>Clear</Button>
           </div>
         ) : null}
@@ -221,7 +208,7 @@ export function SourcesView({
             {collapsedGroups.has(group.id) ? null : (
               <div className="mt-2 overflow-x-auto">
                 <table className="narrative-table" data-testid={`sources-table-${group.id}`}>
-                  <thead><tr><th aria-label="Select" /><th aria-label="Favourite" /><th>Name</th><th>Kind</th><th>Feed / write owner</th><th>NIP state</th><th>NIP subscription health</th><th>NIP events</th><th>NIP episodes</th><th>Last checked</th><th>Next poll</th><th>Poll interval</th><th>Per-scan</th><th>Topics</th></tr></thead>
+                  <thead><tr><th aria-label="Select" /><th aria-label="Favourite" /><th>Name</th><th>Kind</th><th>Product authority</th><th>NIP state</th><th>NIP subscription health</th><th>NIP events</th><th>NIP episodes</th><th>Last checked</th><th>Next poll</th><th>Poll interval</th><th>Per-scan</th><th>Topics</th></tr></thead>
                   <tbody>
                     {group.rows.map((source) => {
                       const subscription = subscriptionBySource.get(source.source_id)
@@ -235,7 +222,7 @@ export function SourcesView({
                           <td onClick={(event) => event.stopPropagation()}><button type="button" aria-label={`Favourite ${source.display_name}`} aria-pressed={favourites.has(source.source_id)} onClick={() => toggleFavourite(source.source_id)} data-testid={`source-favourite-${source.source_id}`}><Star size={13} fill={favourites.has(source.source_id) ? 'currentColor' : 'none'} /></button></td>
                           <td><strong className="text-xs text-main">{source.display_name}</strong><span className="block max-w-44 truncate text-[10px] text-muted" title={source.locator ?? undefined}>{source.locator ?? 'No locator'}</span></td>
                           <td>{kindLabel(source.kind)}</td>
-                          <td><span className="narrative-chip" data-owner={ownership.owner} title={ownership.reason ?? undefined} data-testid={`source-managed-by-${source.source_id}`}>{ownership.owner}</span>{ownership.owner === 'fina-scraper' ? <span className="ml-1 narrative-chip">NIP read-only</span> : null}</td>
+                          <td><span className="narrative-chip" data-owner={ownership.owner} data-testid={`source-managed-by-${source.source_id}`}>NIP</span></td>
                           <td><span className="narrative-chip" data-testid={`source-state-${source.source_id}`}>{source.state}</span></td>
                           <td className={subscription?.last_error_code ? 'text-red-600' : undefined}>{health}</td>
                           <td>{source.event_count}</td>
@@ -255,8 +242,9 @@ export function SourcesView({
           </section>
         )) : <p className="mt-3 text-[11px] text-muted">No sources match the current search or filter.</p>}
       </PanelCard>
+      <AcquisitionBindingsDiagnostics />
       <PanelCard title="Scraper YAML site inventory" subtitle="Configuration inventory only · separate from NIP sources and recorded schedules" collapsible={false} bodyClassName="narrative-card-body">
-        <p className="text-[10px] text-muted">Every configured site is listed, including disabled entries. Inventory does not create a NIP source, satisfy source-rights checks, or imply that a site is probeable. Podcast feeds remain scraper-YAML-owned for scraper ingestion; NIP DuckDB subscriptions are not imported from Parquet.</p>
+        <p className="text-[10px] text-muted">Read-only compatibility inventory from the acquisition worker, including disabled profiles. It does not create sources, grant rights, or define product schedules. NIP's explicit binding report above is the only source-to-worker mapping shown here; legacy worker schedules are not editable from this product view.</p>
         {siteInventory.length ? (
           <div className="mt-2 overflow-x-auto">
             <table className="narrative-table" data-testid="scraper-site-inventory">
@@ -283,7 +271,7 @@ export function SourcesView({
         <div className="narrative-dialog-backdrop" data-testid="add-source-dialog" onMouseDown={() => setAddOpen(false)}>
           <div className="narrative-dialog" role="dialog" aria-modal="true" aria-label="Add a source" onMouseDown={(event) => event.stopPropagation()}>
             <div className="narrative-dialog-body">
-              <AddSourceForm scraperSites={siteInventory} scraperInventoryKnown={scraperInventoryKnown} onSubmitted={async () => { await onChanged(); setAddOpen(false) }} />
+              <AddSourceForm onSubmitted={async () => { await onChanged(); setAddOpen(false) }} />
               <Button variant="ghost" size="sm" onClick={() => setAddOpen(false)}>Close</Button>
             </div>
           </div>
@@ -304,11 +292,9 @@ export function SourcesView({
               <div><dt>Topics</dt><dd>{drawerSource.topics.join(' · ') || '—'}</dd></div>
               <div><dt>Events / episodes</dt><dd>{drawerSource.event_count} / {drawerSource.episode_count}</dd></div>
             </dl>
-            {drawerSchedule ? (
-              <section className="mt-3"><h3 className="text-xs font-semibold text-main">Scraper schedule</h3><dl className="narrative-provenance mt-1"><div><dt>Enabled</dt><dd>{drawerSchedule.enabled ? 'yes' : 'no'}</dd></div><div><dt>Interval</dt><dd>{drawerSchedule.poll_interval_min} min</dd></div><div><dt>Next run</dt><dd>{formatDate(drawerSchedule.next_run)}</dd></div><div><dt>Last run</dt><dd>{drawerSchedule.last_run ? `${drawerSchedule.last_run.status} · finished ${formatDate(drawerSchedule.last_run.finished_at)}${drawerSchedule.last_run.error ? ` · ${drawerSchedule.last_run.error}` : ''}` : 'no covering run yet'}</dd></div><div><dt>Budgets</dt><dd>LLM {drawerSchedule.llm_daily_budget}/day · theses {drawerSchedule.thesis_daily_budget}/day</dd></div></dl></section>
-            ) : drawerOwnership?.owner === 'fina-scraper' ? <p className="mt-3 text-[10px] text-muted">This feed is scraper-owned, but no schedule is recorded for its native site ID. Configure that site in the Schedules view; the NIP compatibility record will remain unchanged.</p> : drawerOwnership?.owner === 'unresolved' ? <p className="mt-3 text-[10px] text-amber-700">The source ID cannot be safely joined to the scraper site ID. Resolve the ownership conflict before making changes; no NIP fallback is available.</p> : <p className="mt-3 text-[10px] text-muted">This NIP-owned source has no fina-scraper schedule. NIP podcast refresh behavior remains controlled by the desktop timer.</p>}
+            <p className="mt-3 text-[10px] text-muted">NIP owns this source record. Worker-profile association and stale/unbound status are shown in the NIP binding diagnostics; no scraper schedule is edited here.</p>
             <section className="mt-3"><h3 className="text-xs font-semibold text-main">Retained NIP events</h3>{drawerEvents.length ? <ul className="mt-1 space-y-1">{drawerEvents.map((event) => <li key={event.event_id} className="text-[11px] text-main">{event.source_native_id ?? event.event_id} · published {formatDate(event.times.published_at)}</li>)}</ul> : <p className="mt-1 text-[10px] text-muted">No retained NIP events for this source in the current page.</p>}</section>
-            {drawerOwnership?.owner === 'nip-engine' ? <EditSourceForm source={drawerSource} onDone={() => setDrawerId(null)} onChanged={onChanged} /> : <p className="mt-3 rounded border border-line p-2 text-[10px] text-muted" role="note" data-testid="source-read-only">{drawerOwnership?.reason ?? 'Ownership could not be resolved. This row is read-only; no alternate backend will be tried.'}{drawerOwnership?.owner === 'fina-scraper' ? ' Use the Schedules view for scraper-owned pause/resume and run actions.' : ''}</p>}
+            <EditSourceForm source={drawerSource} onDone={() => setDrawerId(null)} onChanged={onChanged} />
             </div>
           </div>
         </div>

@@ -1,10 +1,14 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SourcesView } from '../components/SourcesView'
 import type { NipEvent, NipPodcastSubscription, NipSource } from '../types'
 import type { ScraperSchedule, ScraperSiteInventory } from '../scraperTypes'
 
-const narrativeApiMock = vi.hoisted(() => ({ setSourceState: vi.fn(async () => ({})) }))
+const narrativeApiMock = vi.hoisted(() => ({
+  setSourceState: vi.fn(async () => ({})),
+  setPodcastSubscriptionState: vi.fn(async () => ({})),
+  listAcquisitionSourceBindings: vi.fn(async () => []),
+}))
 const scraperApiMock = vi.hoisted(() => ({ scrapeTrigger: vi.fn(async () => ({})), scrapeSchedule: vi.fn(async () => ({})) }))
 vi.mock('../api', () => ({ narrativeApi: narrativeApiMock }))
 vi.mock('../scraperApi', () => ({ scraperApi: scraperApiMock }))
@@ -28,35 +32,39 @@ const siteInventory: ScraperSiteInventory[] = [
 ]
 const events: NipEvent[] = []
 
-function renderView(inventory: ScraperSiteInventory[] = siteInventory, inventoryKnown = true) {
-  return render(<SourcesView sources={sources} subscriptions={subscriptions} events={events} scraperSchedules={schedules} siteInventory={inventory} scraperInventoryKnown={inventoryKnown} onChanged={vi.fn(async () => {})} />)
+beforeEach(() => vi.clearAllMocks())
+
+async function renderView(inventory: ScraperSiteInventory[] = siteInventory, inventoryKnown = true) {
+  const rendered = render(<SourcesView sources={sources} subscriptions={subscriptions} events={events} scraperSchedules={schedules} siteInventory={inventory} scraperInventoryKnown={inventoryKnown} onChanged={vi.fn(async () => {})} />)
+  await screen.findByTestId('acquisition-bindings-empty')
+  return rendered
 }
 
-describe('SourcesView (revamp §c.2)', () => {
-  it('renders a table (not cards) with the managed-by badge per row', () => {
-    renderView()
+describe('SourcesView (NIP authority)', () => {
+  it('renders source rows with NIP as the product authority regardless of worker inventory', async () => {
+    await renderView()
     expect(screen.getByTestId('source-table-row-alpaca-news')).toBeTruthy()
-    expect(screen.getByTestId('source-managed-by-alpaca-news').textContent).toBe('unresolved')
-    expect(screen.getByTestId('source-managed-by-ttu-podcast').textContent).toBe('fina-scraper')
-    expect(screen.getByTestId('source-managed-by-local-notes').textContent).toBe('nip-engine')
+    expect(screen.getByTestId('source-managed-by-alpaca-news').textContent).toBe('NIP')
+    expect(screen.getByTestId('source-managed-by-ttu-podcast').textContent).toBe('NIP')
+    expect(screen.getByTestId('source-managed-by-local-notes').textContent).toBe('NIP')
   })
 
-  it('joins feed health into the row, so a failing source is visible where it is managed', () => {
-    renderView()
+  it('joins NIP subscription health into the source row', async () => {
+    await renderView()
     expect(screen.getByTestId('source-table-row-ttu-podcast').textContent).toContain('error FEED_500 · 2 failures')
   })
 
-  it('keeps a matched NIP compatibility record readable and read-only', () => {
-    renderView()
-    expect(screen.getByTestId('source-table-row-ttu-podcast').getAttribute('data-source-origin')).toBe('nip_store_compatibility')
+  it('keeps the NIP source readable and editable while identifying binding diagnostics separately', async () => {
+    await renderView()
     fireEvent.click(screen.getByTestId('source-table-row-ttu-podcast'))
     expect(screen.getByTestId('source-drawer').textContent).toContain('4 / 9')
-    expect(screen.getByTestId('source-read-only').textContent).toContain('existing NIP row remains readable')
-    expect(screen.queryByTestId('edit-source-ttu-podcast')).toBeNull()
+    expect(screen.getByTestId('edit-source-ttu-podcast')).toBeTruthy()
+    expect(screen.queryByTestId('source-read-only')).toBeNull()
+    expect(screen.getByText(/worker-profile association and stale\/unbound status are shown/i)).toBeTruthy()
   })
 
-  it('search filters rows and the Errors filter finds the failing feed', () => {
-    renderView()
+  it('search filters rows and the Errors filter finds the failing NIP subscription', async () => {
+    await renderView()
     fireEvent.change(screen.getByTestId('sources-search'), { target: { value: 'alpaca' } })
     expect(screen.queryByTestId('source-table-row-ttu-podcast')).toBeNull()
     expect(screen.getByTestId('source-table-row-alpaca-news')).toBeTruthy()
@@ -66,50 +74,39 @@ describe('SourcesView (revamp §c.2)', () => {
     expect(screen.getByTestId('source-table-row-ttu-podcast')).toBeTruthy()
   })
 
-  it('favourites pin and bulk pause routes compatibility records to the scraper schedule', async () => {
-    renderView()
-    const star = screen.getByTestId('source-favourite-alpaca-news')
-    expect(star.getAttribute('aria-pressed')).toBe('false')
-    fireEvent.click(star)
-    expect(star.getAttribute('aria-pressed')).toBe('true')
+  it('routes bulk lifecycle through NIP and exposes no scraper trigger', async () => {
+    await renderView()
     fireEvent.click(screen.getByTestId('source-select-ttu-podcast'))
-    expect(screen.getByTestId('sources-bulk-bar')).toBeTruthy()
     fireEvent.click(screen.getByTestId('sources-bulk-pause'))
-    await waitFor(() => expect(scraperApiMock.scrapeSchedule).toHaveBeenCalledWith(expect.objectContaining({ siteId: 'fina-site-a', enabled: false })))
+    await waitFor(() => expect(narrativeApiMock.setPodcastSubscriptionState).toHaveBeenCalledWith('ttu-podcast', 'paused'))
     expect(narrativeApiMock.setSourceState).not.toHaveBeenCalled()
+    expect(scraperApiMock.scrapeSchedule).not.toHaveBeenCalled()
+    expect(scraperApiMock.scrapeTrigger).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('sources-bulk-run-now')).toBeNull()
   })
 
-  it('bulk run-now only triggers scraper-managed sources', async () => {
-    renderView()
-    fireEvent.click(screen.getByTestId('source-select-ttu-podcast'))
-    fireEvent.click(screen.getByTestId('source-select-local-notes'))
-    fireEvent.click(screen.getByTestId('sources-bulk-run-now'))
-    await waitFor(() => expect(scraperApiMock.scrapeTrigger).toHaveBeenCalledWith({ sites: ['fina-site-a'] }))
-  })
-
-  it('shows YAML site inventory separately without creating NIP-source rows', () => {
-    renderView(siteInventory)
+  it('shows compatibility YAML inventory separately without creating NIP source rows', async () => {
+    await renderView(siteInventory)
     expect(screen.getByTestId('scraper-inventory-row-alpaca-news')).toBeTruthy()
     expect(screen.getByTestId('scraper-inventory-row-reuters')).toBeTruthy()
     expect(screen.queryByTestId('source-table-row-reuters')).toBeNull()
-    expect(screen.getByTestId('source-managed-by-alpaca-news').textContent).toBe('unresolved')
+    expect(screen.getByTestId('source-managed-by-alpaca-news').textContent).toBe('NIP')
     expect(screen.getByTestId('scraper-inventory-row-alpaca-news').textContent).toContain('seeded')
     expect(screen.getByTestId('scraper-inventory-row-alpaca-news').textContent).toContain('recorded')
     expect(screen.getByTestId('scraper-inventory-row-alpaca-news').textContent).toContain('not required')
+    expect(screen.getByText(/Read-only compatibility inventory/i)).toBeTruthy()
   })
 
-  it('lists Reuters as disabled inventory and does not imply it can be probed', () => {
-    renderView(siteInventory)
+  it('lists disabled inventory without implying it is a source or probeable', async () => {
+    await renderView(siteInventory)
     expect(screen.getByTestId('scraper-inventory-enabled-reuters').textContent).toBe('disabled')
     expect(screen.getByTestId('scraper-inventory-row-reuters').textContent).toContain('not seeded')
     expect(screen.getByTestId('scraper-inventory-row-reuters').textContent).toContain('missing')
-    expect(screen.getByText(/Inventory does not create a NIP source/)).toBeTruthy()
-    expect(screen.getByText(/Podcast feeds remain scraper-YAML-owned/)).toBeTruthy()
     expect(screen.queryByRole('button', { name: /probe reuters/i })).toBeNull()
   })
 
-  it('handles a legacy response with no YAML inventory', () => {
-    renderView([], false)
+  it('handles a legacy response with no YAML inventory', async () => {
+    await renderView([], false)
     expect(screen.getByTestId('scraper-inventory-empty').textContent).toContain('older sidecar')
   })
 })

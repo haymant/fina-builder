@@ -2,9 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   canonicalFeedUrl,
   createSource,
+  deleteSource,
   listEvidence,
   resolveSourceOwnership,
   setSourceLifecycle,
+  setSourcesLifecycle,
 } from '../repository'
 import type { ScraperItemRow, ScraperSchedule, ScraperSiteInventory } from '../scraperTypes'
 import type { NipEvent, NipPodcastSubscription, NipSource } from '../types'
@@ -12,6 +14,7 @@ import type { NipEvent, NipPodcastSubscription, NipSource } from '../types'
 const nipApi = vi.hoisted(() => ({
   createSource: vi.fn(async () => ({})),
   setSourceState: vi.fn(async () => ({})),
+  setPodcastSubscriptionState: vi.fn(async () => ({})),
   deleteSource: vi.fn(async () => ({})),
   searchEvents: vi.fn(async () => ({ events: [] as NipEvent[], next_cursor: null as string | null })),
 }))
@@ -75,14 +78,14 @@ const schedule: ScraperSchedule = {
 
 beforeEach(() => vi.clearAllMocks())
 
-describe('narrative repository ownership', () => {
+describe('NIP source authority repository', () => {
   it('normalizes HTTP(S) feed identity without query loss or fragment identity', () => {
     expect(canonicalFeedUrl('HTTPS://Example.COM:443/pod/feed.xml?source=registry#episode'))
       .toBe('https://example.com/pod/feed.xml?source=registry')
     expect(canonicalFeedUrl('file:///tmp/feed.xml')).toBeNull()
   })
 
-  it('joins compatibility rows by canonical feed URL, not their text ID or seed marker', () => {
+  it('keeps every product source NIP-owned regardless of compatibility worker inventory', () => {
     const ownership = resolveSourceOwnership({
       source: podcast,
       subscription,
@@ -91,75 +94,53 @@ describe('narrative repository ownership', () => {
       scraperInventoryKnown: true,
     })
     expect(ownership).toMatchObject({
-      owner: 'fina-scraper',
-      persistedOrigin: 'nip_store_compatibility',
-      reference: { origin: 'scraper_site', siteId: site.site_id },
-      compatibilitySourceId: podcast.source_id,
-      writable: false,
+      owner: 'nip-engine',
+      persistedOrigin: 'nip_store',
+      reference: { origin: 'nip_source', sourceId: podcast.source_id },
+      writable: true,
     })
   })
 
-  it('marks a same-text-ID collision unresolved when no feed match proves identity', () => {
-    const source: NipSource = { ...podcast, source_id: 'shared-id', kind: 'web', locator: 'https://nip.example/source' }
-    const collidingSite: ScraperSiteInventory = { ...site, site_id: 'shared-id', kind: 'news', feed_url: null }
+  it('routes source lifecycle through exactly one NIP endpoint according to subscription presence', async () => {
     const ownership = resolveSourceOwnership({
-      source,
-      scraperSchedules: [],
-      scraperSites: [collidingSite],
-      scraperInventoryKnown: true,
-    })
-    expect(ownership.owner).toBe('unresolved')
-    expect(ownership.reference).toMatchObject({ origin: 'source_id_collision', conflictingSiteIds: ['shared-id'] })
-    expect(ownership.writable).toBe(false)
-  })
-
-  it('fails closed for podcast ownership when the sidecar inventory is unavailable', () => {
-    const ownership = resolveSourceOwnership({
-      source: podcast,
-      subscription,
-      scraperSchedules: [],
-      scraperSites: [],
-      scraperInventoryKnown: false,
-    })
-    expect(ownership.owner).toBe('unresolved')
-    expect(ownership.writable).toBe(false)
-  })
-
-  it('routes writes to exactly one owner and refuses unresolved/no-schedule fallbacks', async () => {
-    const nipOwnership = resolveSourceOwnership({
-      source: { ...podcast, source_id: 'nip-only', kind: 'web', locator: 'https://nip.example/feed' },
-      scraperSchedules: [],
-      scraperSites: [],
-      scraperInventoryKnown: true,
-    })
-    await setSourceLifecycle({ ownership: nipOwnership }, 'paused')
-    expect(nipApi.setSourceState).toHaveBeenCalledWith('nip-only', 'paused')
-    expect(scraperApi.scrapeSchedule).not.toHaveBeenCalled()
-
-    const scraperOwnership = resolveSourceOwnership({
       source: podcast,
       subscription,
       scraperSchedules: [schedule],
       scraperSites: [site],
       scraperInventoryKnown: true,
     })
-    await setSourceLifecycle({ ownership: scraperOwnership, schedule }, 'paused')
-    expect(scraperApi.scrapeSchedule).toHaveBeenCalledWith({
-      siteId: site.site_id,
-      pollIntervalMin: schedule.poll_interval_min,
-      enabled: false,
-      llmDailyBudget: schedule.llm_daily_budget,
-      thesisDailyBudget: schedule.thesis_daily_budget,
-    })
-    expect(nipApi.setSourceState).toHaveBeenCalledTimes(1)
+    await setSourceLifecycle({ ownership }, 'paused')
+    expect(nipApi.setSourceState).toHaveBeenCalledWith(podcast.source_id, 'paused')
+    expect(nipApi.setPodcastSubscriptionState).not.toHaveBeenCalled()
 
-    await expect(setSourceLifecycle({ ownership: scraperOwnership }, 'active')).rejects.toThrow(/no scraper schedule/i)
-    await expect(setSourceLifecycle({ ownership: { ...nipOwnership, owner: 'unresolved', writable: false, reason: 'ambiguous', persistedOrigin: 'nip_store', reference: { origin: 'source_id_collision', sourceId: 'nip-only', conflictingSiteIds: ['nip-only'] } } }, 'active')).rejects.toThrow('ambiguous')
+    await setSourceLifecycle({ ownership, subscription }, 'removed')
+    expect(nipApi.setPodcastSubscriptionState).toHaveBeenCalledWith(podcast.source_id, 'removed')
     expect(nipApi.setSourceState).toHaveBeenCalledTimes(1)
-    expect(scraperApi.scrapeSchedule).toHaveBeenCalledTimes(1)
+    expect(scraperApi.scrapeSchedule).not.toHaveBeenCalled()
+    expect(scraperApi.scrapeTrigger).not.toHaveBeenCalled()
   })
 
-  it('preflights podcast feed and namespaced source ID before any NIP creation', async () => {
+  it('preflights the whole bulk operation and never falls back to a worker write', async () => {
+    const nipOwnership = resolveSourceOwnership({
+      source: { ...podcast, source_id: 'nip-only', kind: 'web', locator: 'https://nip.example/source' },
+      scraperSchedules: [],
+      scraperSites: [],
+      scraperInventoryKnown: false,
+    })
+    const unresolved = {
+      owner: 'unresolved' as const,
+      persistedOrigin: 'nip_store' as const,
+      reference: { origin: 'source_id_collision' as const, sourceId: 'collision', conflictingSiteIds: ['collision'] },
+      writable: false as const,
+      reason: 'ambiguous evidence',
+    }
+    await expect(setSourcesLifecycle([{ ownership: nipOwnership }, { ownership: unresolved }], 'paused'))
+      .rejects.toThrow(/read-only/)
+    expect(nipApi.setSourceState).not.toHaveBeenCalled()
+    expect(scraperApi.scrapeSchedule).not.toHaveBeenCalled()
+  })
+
+  it('registers a worker-listed podcast as a NIP source without writing a worker schedule', async () => {
     const draft = {
       sourceId: 'new-podcast',
       kind: 'podcast' as const,
@@ -168,26 +149,17 @@ describe('narrative repository ownership', () => {
       rightsStatement: 'Synthetic rights',
       userConfirmedRights: true,
     }
-    await expect(createSource(draft, { scraperInventoryKnown: true, scraperSites: [site] }))
-      .rejects.toThrow(/owned by fina-scraper/)
-    await expect(createSource({ ...draft, sourceId: site.site_id }, { scraperInventoryKnown: true, scraperSites: [site] }))
-      .rejects.toThrow(/Native IDs are namespaced/)
-    await expect(createSource(draft, { scraperInventoryKnown: false, scraperSites: [] }))
-      .rejects.toThrow(/inventory is unavailable/)
-    expect(nipApi.createSource).not.toHaveBeenCalled()
+    await createSource(draft)
+    expect(nipApi.createSource).toHaveBeenCalledWith(draft)
+    expect(scraperApi.scrapeSchedule).not.toHaveBeenCalled()
+    expect(scraperApi.scrapeTrigger).not.toHaveBeenCalled()
   })
 
-  it('allows NIP podcast creation only after known inventory excludes the feed', async () => {
-    const draft = {
-      sourceId: 'independent-show',
-      kind: 'podcast' as const,
-      displayName: 'Independent show',
-      locator: 'https://independent.example/feed.xml',
-      rightsStatement: 'Synthetic rights',
-      userConfirmedRights: true,
-    }
-    await createSource(draft, { scraperInventoryKnown: true, scraperSites: [site] })
-    expect(nipApi.createSource).toHaveBeenCalledTimes(1)
+  it('deletes only through NIP', async () => {
+    const ownership = resolveSourceOwnership({ source: podcast, scraperSchedules: [schedule], scraperSites: [site], scraperInventoryKnown: true })
+    await deleteSource({ ownership })
+    expect(nipApi.deleteSource).toHaveBeenCalledWith(podcast.source_id)
+    expect(scraperApi.scrapeSchedule).not.toHaveBeenCalled()
   })
 
   it('combines native records without erasing origin or native IDs', async () => {
@@ -232,6 +204,7 @@ describe('narrative repository ownership', () => {
       ['nip_event', 'nip-event-1'],
     ])
     expect(result.records[0]?.origin === 'scraper_item' && result.records[0].item.content_hash).toBe('scraper-hash')
+    expect(scraperApi.queryItems).toHaveBeenCalledWith(expect.objectContaining({ asOf: '2026-11-30T00:00:00Z', includeBody: false }))
   })
 
   it('keeps NIP evidence available when the optional scraper sidecar is down', async () => {
