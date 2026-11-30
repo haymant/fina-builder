@@ -2,7 +2,7 @@
 
 ## Current checkpoint
 
-The Phase 3 source-identity and schedule-ownership gaps are closed in this working tree as part of the Phase 6 continuation. NIP remains the only product authority and the only process-lifetime scheduler. Phase 4/5 work is already present upstream; this note records the verified Phase 3 closure and Phase 6 surface changes without starting Phase 7 migration. The working tree remains uncommitted and unpushed.
+The Phase 3 source-identity and schedule-ownership gaps are closed in this working tree as part of the Phase 6 continuation. NIP remains the only product authority and the only process-lifetime scheduler. Phase 4/5 work is already present upstream; this note records the verified Phase 3 closure and Phase 6 surface changes without starting Phase 7 migration. The Phase 3/6 implementation was committed locally as `6e7d64a` on `main` and has not been pushed.
 
 The checkpoint includes:
 
@@ -53,9 +53,14 @@ The persistent binding table is a NIP-owned forward-only migration and does not 
 3. Exercise the bind/unbind MCP journey against a fixture-backed NIP store and verify no scraper YAML/schedule mutation.
 4. Begin Phase 4 only after the user accepts this commit/push checkpoint: typed worker batch validation and canonical item/event/transcript persistence.
 
-
 ## Verified closeout and boundary
 
-As of 2026-11-30, the Phase 3 ownership/diagnostics gaps and the targeted Phase 6 source, schedule, and external-agent evidence surfaces are closed in this working tree. The former recommendations above are retained only as pre-resumption history; the toolchain/test, diagnostics, and fixture-journey items are now complete, while Phase 4 was already implemented upstream.
+As of 2026-11-30, the Phase 3 ownership/diagnostics gaps and the targeted Phase 6 source, schedule, and external-agent evidence surfaces are closed. The former recommendations above are retained only as pre-resumption history; the toolchain/test, diagnostics, and fixture-journey items are now complete, while Phase 4 was already implemented upstream.
 
-No Phase 7 data migration was started. Existing NIP, scraper, and TradeAC data roots were not migrated, reconciled, copied, rewritten, or deleted; browser verification used disposable fixtures under `playwright/.data/nip`. The code and documentation changes remain uncommitted and unpushed.
+No Phase 7 data migration was started. Existing NIP, scraper, and TradeAC data roots were not migrated, reconciled, copied, rewritten, or deleted; browser verification used disposable fixtures under `playwright/.data/nip`. The Phase 3/6 implementation is committed locally as `6e7d64a` and has not been pushed.
+
+## Remaining architecture work — worker execution integration
+
+There are no remaining Phase 3/6 source, schedule, or binding-diagnostics closeout tasks. The next architecture slice is the worker execution adapter: NIP currently supervises scraper process lifecycle, and separately validates typed `AcquisitionBatch` submissions, but there is no request/result call path joining those pieces. The dedicated worker operation, NIP job coordinator, validation/retry flow, and test gates are proposed in [NIP worker execution adapter design](NIP_WORKER_EXECUTION_ADAPTER_DESIGN.md); implementation has not started.
+
+This work must keep NIP as the sole product/job/schedule authority, must not expose generic scraper MCP writes, and must not migrate legacy data. The design uses a dedicated one-profile typed worker operation rather than falling back to legacy `scrape_trigger` or `export_narrative_for_fina`.

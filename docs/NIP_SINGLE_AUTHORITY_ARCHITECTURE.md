@@ -264,7 +264,7 @@ narrative test files / 109 tests and `npm run build` (existing large-chunk warni
 external-agent Playwright tests pass. Workspace-wide rustfmt still reports pre-existing
 formatting differences under `modules/riga`; no RIGA files were changed. Existing Rust
 unused-import/dead-code warnings remain. All E2E data was disposable; no legacy data migration
-or mutation occurred. The working tree remains uncommitted and unpushed.
+or mutation occurred. Phase 3/6 was committed locally as `6e7d64a` on `main` and has not been pushed.
 
 ### Phase 7 — Reconcile legacy data and choose physical consolidation (separate migration project)
 
@@ -293,4 +293,8 @@ or mutation occurred. The working tree remains uncommitted and unpushed.
 
 ## Current handoff boundary — 2026-11-30
 
-Phase 6 is closed for this continuation, including the remaining Phase 3 source/schedule ownership and binding-diagnostics gaps. Phase 7 data migration is explicitly out of scope and was not started. Do not migrate, reconcile, copy, rewrite, or delete legacy NIP/scraper data unless separately requested and approved. The working tree is uncommitted and unpushed; stop here for user review.
+Phase 6 is closed for this continuation, including the remaining Phase 3 source/schedule ownership and binding-diagnostics gaps. Phase 3/6 is committed locally as `6e7d64a` on `main`; it has not been pushed. Phase 7 data migration is explicitly out of scope and was not started. Do not migrate, reconcile, copy, rewrite, or delete legacy NIP/scraper data unless separately requested and approved. Review the separate worker-execution adapter design before implementation.
+
+## Next architecture slice — worker execution integration
+
+The remaining execution gap is a typed request/result adapter between the NIP-supervised scraper process and NIP's already-validated `AcquisitionBatch` ingestion. The supervisor currently provides lifecycle/status only; `scrape_trigger` returns legacy run summaries and lake paths, not the typed item contract. The proposed dedicated MCP operation, NIP job coordinator, validation sequence, retry rules, and test gates are specified in [NIP worker execution adapter design](NIP_WORKER_EXECUTION_ADAPTER_DESIGN.md). This is a design proposal only; no adapter implementation or Phase 7 data migration has started.
