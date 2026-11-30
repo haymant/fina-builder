@@ -32,6 +32,7 @@ const claim = {
   provider_profile_id: 'riga-fixture-provider',
   reasoning_effort: 'low',
   extracted_at: '2026-11-16T09:01:00Z',
+  extraction_tier: 'tier2_llm',
   evidence: [{ event_id: event.event_id, quote: 'policy to remain restrictive until inflation cools', start_offset: 34, end_offset: 84 }],
 }
 

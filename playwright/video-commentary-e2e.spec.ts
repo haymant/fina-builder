@@ -45,6 +45,10 @@ test.describe('External-agent commentary MCP journey (local fixtures)', () => {
       'fina_video_qa_run', 'fina_video_qa_get', 'fina_video_export_profiles_list',
       'fina_video_export_preflight', 'fina_video_export_start', 'fina_video_export_get', 'fina_video_export_list',
     ]) expect(names.has(name), `MCP tool ${name} is advertised`).toBe(true)
+    for (const name of [
+      'list_nip_entity_mentions', 'list_nip_entities', 'review_nip_entity_mention',
+      'compute_nip_feature_snapshot', 'list_nip_feature_snapshots',
+    ]) expect(names.has(name), `Phase 5 NIP tool ${name} is advertised`).toBe(true)
     expect(names.has('extract_claims'), 'fixture-only fake extraction must not be advertised in production').toBe(false)
 
     const health = await mcp.callTool<Record<string, unknown>>('health')
@@ -70,6 +74,9 @@ test.describe('External-agent commentary MCP journey (local fixtures)', () => {
     expect(names.has('resolve_entities')).toBe(false)
     expect(names.has('build_entity_graph')).toBe(false)
     expect(names.has('extract_entities')).toBe(false)
+    for (const missingBridgeTool of ['export_feature_matrix', 'export_nip_feature_matrix', 'register_tac_instrument_mapping']) {
+      expect(names.has(missingBridgeTool), `${missingBridgeTool} remains outside the current NIP MCP contract`).toBe(false)
+    }
   })
 
   test('a simulated external agent preserves multi-speaker evidence and completes native QA-gated preview export', async () => {

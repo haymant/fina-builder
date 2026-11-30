@@ -223,7 +223,7 @@ function trendBuckets(lastN: number, mean: number) {
 }
 
 export const entitiesF7 = [
-  { entity: 'nvda', entity_text: 'NVIDIA', entity_type: 'company', tickers: ['NVDA'], mention_count: 42, mentions: 42, mean_sentiment: 0.42, first_seen: '2026-11-20T09:00:00Z', last_seen: AS_OF, extraction_tiers: ['tier2_llm'], review_statuses: ['llm_verified'], top_co_occurring: [] },
+  { entity: 'nvda', entity_text: 'NVIDIA', entity_type: 'company', tickers: ['NVDA'], mention_count: 42, mentions: 42, mean_sentiment: 0.42, first_seen: '2026-11-20T09:00:00Z', last_seen: AS_OF, extraction_tiers: ['tier2_llm'], review_statuses: ['llm_verified'], top_co_occurring: [{ entity: 'msft', count: 8 }, { entity: 'tsm', count: 5 }], trend: [{ bucket_start: '2026-11-24T13:00:00Z', n: 10, mean_sentiment: 0.31, mentions: 10, tiers: { tier2_llm: { n: 10, mean_sentiment: 0.31, mentions: 10 } }, mixed_tiers: false }, { bucket_start: '2026-11-24T14:00:00Z', n: 12, mean_sentiment: 0.38, mentions: 12, tiers: { tier2_llm: { n: 12, mean_sentiment: 0.38, mentions: 12 } }, mixed_tiers: false }, { bucket_start: '2026-11-24T15:00:00Z', n: 12, mean_sentiment: 0.45, mentions: 12, tiers: { tier2_llm: { n: 12, mean_sentiment: 0.45, mentions: 12 } }, mixed_tiers: false }] },
   { entity: 'aapl', entity_text: 'Apple', entity_type: 'company', tickers: ['AAPL'], mention_count: 30, mentions: 30, mean_sentiment: -0.1, first_seen: '2026-11-20T09:00:00Z', last_seen: AS_OF, extraction_tiers: ['tier2_llm'], review_statuses: ['llm_verified'], top_co_occurring: [] },
   { entity: 'msft', entity_text: 'Microsoft', entity_type: 'company', tickers: ['MSFT'], mention_count: 12, mentions: 12, mean_sentiment: 0.3, first_seen: '2026-11-23T09:00:00Z', last_seen: AS_OF, extraction_tiers: ['tier0_lexicon'], review_statuses: ['fast_glance'], top_co_occurring: [] },
 ]
@@ -243,6 +243,7 @@ export const noveltyF7: Record<string, Record<string, unknown>> = {
 
 export interface F7State {
   sources: Array<Record<string, unknown>>
+  subscriptions: Array<Record<string, unknown>>
   theses: Array<Record<string, unknown>>
   schedules: Array<Record<string, unknown>>
   project: Record<string, unknown> | null
@@ -254,6 +255,7 @@ export interface F7State {
 export function freshF7State(): F7State {
   return {
     sources: JSON.parse(JSON.stringify(sourcesF7)) as Array<Record<string, unknown>>,
+    subscriptions: JSON.parse(JSON.stringify(subscriptionsF7)) as Array<Record<string, unknown>>,
     theses: JSON.parse(JSON.stringify(thesesF7)) as Array<Record<string, unknown>>,
     schedules: schedulesF7(),
     project: null,
@@ -295,7 +297,7 @@ export async function stubF7(page: Page): Promise<F7State> {
         case 'capabilities': value = { service: 'nip-engine', service_version: '0.1.0', api_version: 1, schema_version: 4, features: { duckdb_store: true, podcast_rss_subscriptions: true, local_audio_transcription: false } }; break
         case 'search_events': value = { events: [eventF7], next_cursor: null }; break
         case 'list_claims': value = claimsF7; break
-        case 'list_podcast_subscriptions': value = subscriptionsF7; break
+        case 'list_podcast_subscriptions': value = state.subscriptions; break
         case 'list_narrative_clusters': value = []; break
         case 'narrative_signal_snapshot': value = { formula_version: '1', source_category_taxonomy_version: '1', derivation_run_id: 'run-f7', as_of: AS_OF, current_week_start: '2026-11-16T00:00:00Z', current_week_end: '2026-11-23T00:00:00Z', coverage: 'test', signals: [{ narrative_id: 'narr-f7-1', label: 'AI accelerator demand', current_week_start: '2026-11-16T00:00:00Z', current_week_end: '2026-11-23T00:00:00Z', prior_week_start: '2026-11-09T00:00:00Z', prior_week_end: '2026-11-16T00:00:00Z', current_count: 12, prior_count: 4, mentions_per_day: 1.71, prior_mentions_per_day: 0.57, delta_mentions_per_day: 1.14, percent_change: 200, persistence_complete_weeks: 2, distinct_source_categories: 3 }] }; break
         case 'list_etf_mappings': value = []; break
@@ -308,6 +310,14 @@ export async function stubF7(page: Page): Promise<F7State> {
           const row = state.sources.find((s) => s.source_id === args.source_id)
           if (row) row.state = args.state as string
           value = row ?? {}
+          break
+        }
+        case 'set_podcast_subscription_state': {
+          const subscription = state.subscriptions.find((s) => s.source_id === args.source_id)
+          const source = state.sources.find((s) => s.source_id === args.source_id)
+          if (subscription) subscription.state = args.state as string
+          if (source) source.state = args.state as string
+          value = subscription ?? {}
           break
         }
         case 'list_episode_page': value = { episodes: [], total: 0, next_offset: null }; break
@@ -429,6 +439,7 @@ export async function stubF7(page: Page): Promise<F7State> {
         case 'query_sentiment_trend': value = trendsF7[String(args.entity ?? '')] ?? { entity: args.entity ?? null, ticker: null, bucket: '1h', window_hours: 24, buckets: [], baseline_mean: null, baseline_std: null, baseline_n: 0, z_score: null, reason: 'no baseline', n: 0 }; break
         case 'query_novelty': value = noveltyF7[String(args.entity ?? '')] ?? { entity: args.entity ?? null, ticker: null, topic: null, window_min: 60, mentions_window: 0, mentions_baseline_per_window: 0, burst_ratio: 0, first_seen_at: null, is_first_in_baseline: false, n: 0 }; break
         case 'query_claim_corroboration': value = { claim: {}, source_count: 2, distinct_source_count: 2, corroboration_score: 0.9, agreeing: [], contradicting: [] }; break
+        case 'query_claims': value = { claims: [{ claim_id: 'claim-f7-entity-1', claim_text: 'Demand for AI accelerators remains strong.', extraction_tier: 'tier2_llm', review_status: 'llm_verified', agreeing_source_count: 2 }], n: 1 }; break
         case 'query_symbol_features': value = { entity: 'nvda', symbol: 'NVDA', as_of: AS_OF, features_by_tier: { tier2_llm: { narr_sentiment_1d: 0.42 } }, llm_verified_coverage: 0.8, mostly_fast_glance: false }; break
         case 'query_triage': value = { candidates: [], n: 0, rejected_count: 0, rejected_reasons: [], tiers_included: ['tier2_llm'], llm_verified_only: false, include_fast_glance: true }; break
         default: value = {}

@@ -102,7 +102,9 @@ export const TAG = {
     tradeFixings: '@demo-trade-fixings',
     tradeRepository: '@demo-trade-repository',
     narrativeResearch: '@demo-narrative-research',
+    narrativeFeatureEngineering: '@demo-narrative-feature-engineering',
     videoWorkspace: '@demo-video-workspace',
+    videoDashboard: '@demo-video-dashboard',
     tour: '@demo-tour',
   },
 } as const

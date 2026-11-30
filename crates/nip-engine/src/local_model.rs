@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use chrono::Utc;
-use nip_domain::{ClaimEvidence, ClaimRecord, EventRecord};
+use nip_domain::{ClaimEvidence, ClaimRecord, EventRecord, ExtractionTier};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -248,7 +248,7 @@ fn build_claim_records(
                 provider_profile_id: Some("direct-local".into()),
                 reasoning_effort: None,
                 extracted_at: Utc::now(),
-                extraction_tier: None,
+                extraction_tier: Some(ExtractionTier::Tier2Llm),
                 review_status: None,
                 evidence: vec![ClaimEvidence {
                     event_id: event.event_id.clone(),
@@ -437,6 +437,8 @@ mod tests {
         assert_eq!(claims[0].provider, "direct_local_openai_compatible");
         assert_eq!(claims[0].provider_kind.as_deref(), Some("local"));
         assert_eq!(claims[0].model, "fixture-model");
+        assert_eq!(claims[0].extraction_tier, Some(ExtractionTier::Tier2Llm));
+        assert_eq!(claims[0].review_status, None);
         assert_eq!(claims[0].evidence[0].quote.as_deref(), Some(quote));
         assert_eq!(claims[0].evidence[0].start_offset, Some(start_chars as u32));
         assert_eq!(claims[0].evidence[0].end_offset, Some(end_chars as u32));

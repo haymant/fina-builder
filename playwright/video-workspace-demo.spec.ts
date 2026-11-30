@@ -53,7 +53,7 @@ async function callFixtureTool(page: Page, name: string, args: Record<string, un
   }, { name, args })
 }
 
-test('takes retained podcast evidence through configurable Video capture', { tag: [TAG.demo.any, TAG.demo.videoWorkspace, TAG.journey.videoProduction, TAG.feature.videoWorkspace, TAG.feature.narrativeEvents, TAG.feature.narrativeClaims] }, async ({ page, demo }) => {
+test('takes retained podcast evidence through configurable Video capture and enforces project deletion confirmation', { tag: [TAG.journey.videoProduction, TAG.feature.videoWorkspace, TAG.feature.narrativeEvents, TAG.feature.narrativeClaims] }, async ({ page, demo }) => {
   test.setTimeout(120_000)
   const state = await stubVideoJourney(page)
   const workspace = new WorkspacePage(page)

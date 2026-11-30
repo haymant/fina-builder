@@ -1107,10 +1107,10 @@ pub struct ClaimRecord {
     #[serde(default)]
     pub reasoning_effort: Option<String>,
     pub extracted_at: DateTime<Utc>,
-    /// Mirrored from the producer at record time (fina-scraper claim row);
-    /// fina-builder never re-derives this. `None` for legacy claims that
-    /// predate tier labelling — the UI must render those as unlabelled,
-    /// never as verified.
+    /// Imported fina-scraper rows mirror the producer. NIP's own LLM routes
+    /// set tier2_llm from the known execution path, never from claim text.
+    /// `None` for legacy or genuinely unlabelled claims; the UI must render
+    /// those as unlabelled, never as verified.
     #[serde(default)]
     pub extraction_tier: Option<ExtractionTier>,
     /// Mirrored from the producer at record time; `None` for legacy claims.
@@ -1120,8 +1120,8 @@ pub struct ClaimRecord {
 }
 
 /// Extraction tier labels (fina-scraper `docs/EXTRACTION_TIERS.md` v1.6,
-/// normative). fina-builder mirrors these strings verbatim at import/record
-/// time; it never assigns a tier itself.
+/// normative). Imported rows are mirrored verbatim; NIP labels its own LLM
+/// calls tier2_llm at the execution boundary, never by inferring from text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExtractionTier {

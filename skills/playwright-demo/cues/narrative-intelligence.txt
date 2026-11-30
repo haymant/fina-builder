@@ -1,20 +1,22 @@
-# Narrative Intelligence — one cue per recorded demo beat.
-# Keep each line in beat order. The exporter uses demo-timeline.json.
-Narrative Intelligence runs inside fina-builder. Open the Narrative menu and choose the workspace. This demo uses a synthetic feed and a local ledger.
-The desktop workspace is ready.
-The workspace opens on the local NIP ledger, with no cloud service in the path.
-Five gates: service, provider, source, transcript, and evidence-linked claims.
-Rights confirmation comes before any fetch. One approval subscribes the feed and starts the sync.
-RSS discovery finds the episode. Only metadata arrives until you transcribe.
-Transcribe locally. Long audio is split into five-minute chunks, and the job line shows each step through commit.
-The retained event is immutable: source, publication, capture and ingestion times, plus a content hash.
-Remote extraction stays blocked until consent is granted for this provider and model.
-Once granted, extraction may send text to that provider. Revocation is audited.
-Extraction commits claims with evidence quotes and a full derivation record.
-Claim Explorer shows confidence, provider, model, prompt version, and every linked source quote.
-Clusters and the graph are versioned projections. Every edge points back to retained evidence.
-Follow an edge and the graph opens the immutable origin event, not a copy.
-Radar compares completed UTC weeks and labels coverage honestly. Timeline keeps the same point-in-time evidence and never invents a score.
-ETF mappings are dated research records. Editorial candidates stay unreviewed until a person decides.
-Cached media and the per-step job log stay reviewable, so you can replay the exact downloaded audio.
-That is the journey: rights, discovery, local transcription, retained evidence, and derived views you can verify.
+# One spoken cue per demo.step() beat, in order. Andrew at natural rate.
+Welcome. This is a guided tour of Narrative Intelligence, or NIP. It is a local-first research workspace that keeps an observation connected to its source and processing history. We will use synthetic fixture material throughout, so none of the examples are live market information.
+The first-run checklist separates service readiness, extraction configuration, source rights, retained transcript, and evidence-linked claims. Those are independent gates: a green status in one area does not guarantee the others. Start by noticing what is ready and what still requires a deliberate action.
+Before NIP fetches a feed, the source record captures its identity, permitted use, and retention rights. Here we confirm the fixture terms and approve a single feed. In a real deployment, review the publisher's terms and your organization's data policy before enabling collection.
+NIP lists discovered episodes as metadata first: title, publication time, feed identity, and status. Discovery does not mean the audio has been downloaded or a transcript exists. Separating these stages gives you a chance to verify the episode before using compute or retaining derived text.
+Transcription is a separate job. This walkthrough uses the local fixture path; in production, inspect the selected transcription capability and its disclosure. Track each stage and preserve any failure details. Audio and logs remain reviewable so a partial job is not mistaken for a complete transcript.
+The transcript preview is a readable derivative, not the original audio. Compare wording with the source, especially names, numbers, and market terminology. When the words matter to a claim, retain the source episode and event identifier so reviewers can move back to the underlying observation.
+Opening the canonical event shows NIP's evidence lineage: source identity, published time, capture time, ingestion time, and a content hash. Those timestamps answer different questions. The hash helps identify the retained version; it is not a judgment that the content is true.
+The as-of control defines what the research process could have known at a decision time. Published time alone is not enough: an item must also have been captured and available. Backtests should use this cutoff consistently and avoid later corrections or transcripts leaking into earlier decisions.
+Remote extraction is a separate trust boundary. Read the disclosure to see whether transcript text would leave this device and which provider would receive it. The safe default is blocked until a person grants permission. Local storage does not by itself make every later provider call local.
+This action records consent for the configured provider; it does not approve the claims themselves. Consent should be specific, informed, and revocable. Re-check the provider and data path if configuration changes, and keep remote processing disabled when policy or rights do not allow it.
+Claim extraction turns source text into candidate statements. Treat each result as an interpretation that needs inspection, not as a market fact. NIP keeps the extraction run and evidence link so you can understand how the wording was produced and revisit it.
+In Claim Explorer, inspect the claim text, confidence, review status, extraction tier, provider and model provenance, and the exact quoted span. Confidence is not truth, and a verified span only shows where the statement came from. It does not independently prove the statement.
+The graph is a derived projection of retained events, claims, and narrative groupings. Its edges represent recorded relationships and evidence links. Rebuilding changes the projection, not the immutable source event. A visually connected graph is not a causal model or a price forecast.
+Follow an origin edge to return to the same canonical event. This is the practical audit path: a reviewer can move from a derived node to the source, inspect timestamps and text, then decide whether the interpretation is useful. Preserve this lineage when building downstream research features.
+Radar has two different views. The weekly view shown here counts narrative clusters over completed weeks and supports descriptive review. Its totals do not equal company-level sentiment, a continuous score, or a tradable signal. Counts can also change with source coverage and taxonomy.
+Timeline arranges retained observations and their dates for review. Use it to understand what was captured and when, then open the source record for context. It does not estimate the next price move; gaps may reflect source availability, publication cadence, or ingestion delay.
+ETF Themes requires a person to create a dated mapping and provide a rationale. NIP does not infer that a company belongs in a theme from price behavior, and a ticker mapping is not a recommendation. Review effective dates and evidence before using any classification downstream.
+There is an important integration boundary: TAC and Qlib can load fina-scraper's existing narr-v1 features, but NIP does not yet provide the reviewed entity-to-instrument mapping and export bridge needed to create equivalent NIP-derived symbol features. Do not treat these views as an exported trading dataset.
+Editorial candidates are another derived layer. They remain a review queue until a person checks the supporting evidence and records a decision. A candidate is not finished commentary, a factual endorsement, or an automatic publishing instruction.
+The media panel keeps cached source audio and transcription-job information available for replay and troubleshooting. That closes the loop from feed metadata, to audio, to transcript, to event and claim. Retention and deletion should still follow the source rights you confirmed.
+That is the core NIP journey: approve a permitted source, review the retained event, apply a point-in-time cutoff, inspect evidence-linked claims, and understand which projections are descriptive. The examples are fixtures, not market advice, live data, or performance evidence.

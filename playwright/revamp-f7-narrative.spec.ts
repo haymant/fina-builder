@@ -23,9 +23,9 @@ test.describe('F7 narrative workspace', () => {
     await expect(page.getByTestId('sources-group-podcast')).toContainText('Alpha Podcast')
     await expect(page.getByTestId('sources-group-news-api')).toContainText('Alpaca News')
     await expect(page.getByTestId('sources-group-news-api')).toContainText('r/wallstreetbets')
-    // "managed by" badge: alpaca-news has a scraper schedule, the podcast does not.
-    await expect(page.getByTestId('source-managed-by-alpaca-news')).toHaveText('fina-scraper')
-    await expect(page.getByTestId('source-managed-by-src-pod-alpha')).toHaveText('nip-engine')
+    // NIP owns source identity even when compatibility-sidecar inventory also reports it.
+    await expect(page.getByTestId('source-managed-by-alpaca-news')).toHaveText('NIP')
+    await expect(page.getByTestId('source-managed-by-src-pod-alpha')).toHaveText('NIP')
 
     // Search narrows to the one matching source.
     await page.getByTestId('sources-search').fill('alpha')
@@ -40,7 +40,7 @@ test.describe('F7 narrative workspace', () => {
     await page.getByTestId('source-select-src-pod-delta').check()
     await expect(page.getByTestId('sources-bulk-bar')).toContainText('2 selected')
     await page.getByTestId('sources-bulk-pause').click()
-    await expect(page.getByRole('status')).toContainText('2 sources paused.')
+    await expect(page.getByRole('status')).toContainText('2 sources paused through NIP.')
     expect(state.sources.find((s) => s.source_id === 'src-pod-beta')?.state).toBe('paused')
     expect(state.sources.find((s) => s.source_id === 'src-pod-delta')?.state).toBe('paused')
     await expect(page.getByTestId('source-state-src-pod-beta')).toHaveText('paused')
@@ -49,36 +49,31 @@ test.describe('F7 narrative workspace', () => {
     expect(state.sources.find((s) => s.source_id === 'src-pod-alpha')?.state).toBe('active')
   })
 
-  test('schedule create shows next run, run-now triggers and updates status', async ({ page }) => {
+  test('NIP subscriptions stay distinct from read-only legacy worker schedule diagnostics', async ({ page }) => {
     const state = await stubF7(page)
     await openNarrative(page)
     await page.getByTestId('tab-schedules').click()
     await expect(page.getByTestId('schedules-view')).toBeVisible()
 
-    // Existing schedule: next run is shown, not a placeholder.
-    const alpaca = page.getByTestId('schedule-row-alpaca-news')
+    // Product-facing podcast cadence is a NIP subscription, not an imported worker schedule.
+    const nipSubscription = page.getByTestId('nip-subscription-row-src-pod-alpha')
+    await expect(nipSubscription).toBeVisible()
+    await expect(nipSubscription).toContainText('Alpha Podcast')
+    await expect(nipSubscription).toContainText('active')
+    await expect(nipSubscription).toContainText('15 min')
+
+    // Compatibility schedules are visibly read-only and cannot trigger acquisition.
+    const alpaca = page.getByTestId('legacy-schedule-row-alpaca-news')
     await expect(alpaca).toBeVisible()
+    await expect(alpaca).toContainText('legacy snapshot')
     await expect(alpaca).toContainText('every 5 min')
-    await expect(alpaca).toContainText('Next run')
-    await expect(alpaca).not.toContainText('paused — no next run')
     await expect(alpaca).toContainText('succeeded')
-
-    // Create: the recorded schedule appears with its next run.
-    await page.getByTestId('schedule-form').getByLabel('Site ID').fill('f7-new-site')
-    await page.getByTestId('schedule-interval').fill('30')
-    await page.getByTestId('schedule-save').click()
-    await expect(page.getByRole('status')).toContainText('Schedule recorded for f7-new-site — every 30 min')
-    const created = page.getByTestId('schedule-row-f7-new-site')
-    await expect(created).toBeVisible()
-    await expect(created).toContainText('every 30 min')
-    await expect(created).toContainText('Next run')
-    expect(state.schedules.some((s) => s.site_id === 'f7-new-site')).toBe(true)
-
-    // Run-now: the trigger reaches the sidecar stub and the row's last run updates.
-    await page.getByTestId('schedule-run-now-alpaca-news').click()
-    await expect(page.getByRole('status')).toContainText('Scrape triggered for alpaca-news.')
-    expect(state.calls.some((c) => c.tool === 'scrape_trigger' && JSON.stringify(c.args.sites) === JSON.stringify(['alpaca-news']))).toBe(true)
-    await expect(page.getByTestId('schedule-row-alpaca-news')).toContainText('triggered')
+    await expect(page.getByTestId('legacy-schedule-row-nasdaq-news')).toContainText('no run recorded')
+    await expect(page.getByTestId('legacy-schedules-empty')).toHaveCount(0)
+    await expect(page.getByTestId('schedule-form')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: /run now/i })).toHaveCount(0)
+    expect(state.calls.some((call) => call.tool === 'scrape_trigger')).toBe(false)
+    expect(state.schedules).toHaveLength(2)
   })
 
   test('radar shows z-score and burst with n; n<5 is insufficient data, never a signal', async ({ page }) => {
@@ -99,6 +94,24 @@ test.describe('F7 narrative workspace', () => {
     await expect(page.getByTestId('radar-z-msft')).toHaveText('insufficient data (n=3 < 5)')
     await expect(page.getByTestId('radar-row-msft')).not.toContainText('z=+5.00')
     await expect(page.getByText('1 row has n < 5 in the last hour — shown as insufficient data, not ranked as signals.')).toBeVisible()
+  })
+
+  test('keeps NIP weekly narrative counts separate from scraper entity sentiment', async ({ page }) => {
+    const state = await stubF7(page)
+    await openNarrative(page)
+    await page.getByTestId('tab-radar').click()
+    await expect(page.getByTestId('radar-table')).toBeVisible()
+    await expect(page.getByTestId('radar-table')).toContainText('1h sentiment (n)')
+
+    const weekly = page.getByTestId('radar-tab-weekly')
+    await weekly.click()
+    const narrativeRadar = page.getByTestId('radar-weekly')
+    await expect(narrativeRadar).toContainText('Weekly narrative-cluster radar')
+    await expect(narrativeRadar).toContainText('Counts only')
+    await expect(narrativeRadar).toContainText('AI accelerator demand')
+    await expect(narrativeRadar).toContainText('Current week 12 · prior 4')
+    await expect(narrativeRadar).not.toContainText('sentiment')
+    expect(state.calls.some((call) => call.tool === 'narrative_signal_snapshot')).toBe(true)
   })
 
   test('claim explorer tier filter narrows to the selected tier', async ({ page }) => {

@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use nip_domain::{ClaimEvidence, ClaimRecord, EventRecord};
+use nip_domain::{ClaimEvidence, ClaimRecord, EventRecord, ExtractionTier};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -313,7 +313,7 @@ impl RigaBridgeClaimProvider {
                     provider_profile_id: extraction.provider_id.clone(),
                     reasoning_effort: reasoning_effort.clone(),
                     extracted_at: chrono::Utc::now(),
-                    extraction_tier: None,
+                    extraction_tier: Some(ExtractionTier::Tier2Llm),
                     review_status: None,
                     evidence: vec![ClaimEvidence {
                         event_id: event.event_id.clone(),
@@ -520,6 +520,34 @@ mod tests {
         assert!(configured.validate().is_ok());
         configured.provider_kind = Some("unexpected".into());
         assert_eq!(configured.validate(), Err(BridgeError::InvalidStatus));
+    }
+
+    #[test]
+    fn riga_llm_claims_are_tiered_but_remain_unreviewed() {
+        let provider = RigaBridgeClaimProvider::new("http://127.0.0.1:12345", "token").unwrap();
+        let extraction = ExtractionResponse {
+            extraction_run_id: "run-1".into(),
+            provider_kind: "remote".into(),
+            provider_id: Some("provider-a".into()),
+            model: "model-a".into(),
+            reasoning_effort: Some("low".into()),
+            prompt_version: Some(BRIDGE_PROMPT_VERSION.into()),
+            claims: vec![ExtractedClaim {
+                text: "A retained transcript".into(),
+                speaker_or_author: None,
+                confidence_millis: Some(900),
+                quote: Some("A retained transcript".into()),
+                start_offset: None,
+                end_offset: None,
+            }],
+        };
+
+        let claims = provider
+            .to_claims(&event(), &configured_status(), extraction)
+            .unwrap();
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].extraction_tier, Some(ExtractionTier::Tier2Llm));
+        assert_eq!(claims[0].review_status, None);
     }
 
     #[test]

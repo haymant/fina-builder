@@ -119,6 +119,25 @@ node skills/playwright-demo/scripts/export-demo.mjs \
   --voice andrew --rate +10%
 ```
 
+For on-device narration, the repository also includes a ComfyUI Qwen3-TTS helper. It writes one FLAC per cue and the same `narration.json` manifest consumed by the exporter; no hosted speech API is used. Start ComfyUI Desktop first. On Apple MPS, use FP32: the local Qwen 0.6B model produced invalid sampling probabilities with the workflow's default BF16 precision.
+
+```bash
+node playwright/skills/demo/scripts/demo-narration-qwen-local.mjs \
+  --script skills/playwright-demo/cues/narrative-intelligence.txt \
+  --out artifacts/demo/work/narrative-intelligence/narration \
+  --speaker Ryan --precision fp32
+
+node skills/playwright-demo/scripts/export-demo.mjs \
+  --video playwright/test-results/<run>/video.webm \
+  --timeline playwright/test-results/<run>/demo-timeline.json \
+  --cues skills/playwright-demo/cues/narrative-intelligence.txt \
+  --work-dir artifacts/demo/work/narrative-intelligence \
+  --out artifacts/demo/narrative-intelligence-final.mp4 \
+  --voice qwen-local-ryan --no-synthesize
+```
+
+Keep a separate work directory per tutorial. The helper fails on local synthesis errors rather than falling back to an empty track; the exporter still rejects cue overlap, silent audio, or an invalid MP4 stream layout.
+
 The exporter:
 
 1. synthesizes one clip per cue through `playwright/skills/demo/scripts/demo-narration.mjs`;

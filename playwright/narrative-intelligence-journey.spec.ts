@@ -84,8 +84,9 @@ async function addFixtureFeed(page: Page, sourceId: string) {
   await form.getByLabel(/I confirm access and retention rights/).check()
   await expect(approve).toBeEnabled()
   await approve.click()
-  await expect(page.getByText('Feed approved and initial sync requested.')).toBeVisible()
-  await expect(page.getByTestId(`source-table-row-${sourceId}`)).toContainText('E2E Journey Corpus')
+  const savedSource = page.getByTestId(`source-table-row-${sourceId}`)
+  await expect(savedSource).toContainText('E2E Journey Corpus')
+  await expect(savedSource).toContainText('active')
   await page.getByTestId('tab-overview').click()
 }
 
@@ -193,7 +194,7 @@ test('an empty disposable NIP lake reaches a thesis-origin video episode without
   await expect(page.getByRole('heading', { name: 'Narrative Intelligence' })).toBeVisible()
 
   const checklist = page.getByTestId('nip-setup-checklist')
-  await expect(checklist).toContainText(/DuckDB schema v20/)
+  await expect(checklist).toContainText(/DuckDB schema v\d+/)
   await expect(checklist).toContainText('Extraction provider')
   await expect(checklist).toContainText('Approved source')
   await expect(page.getByTestId('canonical-event-id')).toHaveCount(0)
