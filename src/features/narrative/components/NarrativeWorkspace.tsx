@@ -87,6 +87,24 @@ export function StatusCard({ health, subscriptions, loading }: { health: NipHeal
   )
 }
 
+export function NarrativeWorkflowGuide({ onOpen }: { onOpen: (view: NarrativeView) => void }) {
+  return <PanelCard title="From acquired source to research views" subtitle="What each button does—and what it does not do" collapsible defaultCollapsed bodyClassName="narrative-card-body">
+    <ol className="space-y-2 text-[11px] text-main">
+      <li><strong>1. Retain and review a source.</strong> Sources → Schedules → NIP acquisition runs → <em>Run now</em> acquires a bound podcast feed item. For a full audio transcript, open Event review → Discovered episodes and choose <em>Transcribe locally</em>; feed acquisition and transcription are separate.</li>
+      <li><strong>2. Build the NIP graph.</strong> Open Graph, choose <em>Rebuild clusters</em>, then <em>Rebuild graph</em>. These explicit rebuilds use retained NIP events and claims; entity nodes are not part of this graph projection.</li>
+      <li><strong>3. Read Entities and Radar.</strong> These views query the fina-scraper entity lake, not NIP events or tier0 claims. Set <em>as_of</em> to a completed scrape time, run/refresh a scraper schedule in Schedules, then refresh Entities or Radar. NIP acquisition alone does not populate this lake.</li>
+      <li><strong>4. Use the thesis panel carefully.</strong> Thesis → enter tickers → <em>Run triage</em> ranks candidates; it does not create a thesis. Existing theses show their review/gate/status controls. The UI currently has no sweep/deep-dive runner or thesis-creation action, so triage cannot produce a new thesis by itself.</li>
+    </ol>
+    <nav className="mt-3 flex flex-wrap gap-2" aria-label="Workflow destinations">
+      <Button size="sm" variant="outline" onClick={() => onOpen('schedules')}>Schedules</Button>
+      <Button size="sm" variant="outline" onClick={() => onOpen('graph')}>Graph</Button>
+      <Button size="sm" variant="outline" onClick={() => onOpen('entities')}>Entities</Button>
+      <Button size="sm" variant="outline" onClick={() => onOpen('radar')}>Radar</Button>
+      <Button size="sm" variant="outline" onClick={() => onOpen('thesis')}>Thesis</Button>
+    </nav>
+  </PanelCard>
+}
+
 type SetupState = 'done' | 'next' | 'action' | 'blocked' | 'pending'
 
 function setupStateLabel(state: SetupState): string {
@@ -837,6 +855,7 @@ export function NarrativeWorkspace({ view = 'overview', onOpenVideoEpisode, onNi
       </aside>
       <main className="narrative-main">
         {derivedMessage ? <div className={`narrative-notice ${derivedBusy ? 'narrative-notice-info' : 'narrative-notice-success'}`} role="status" data-testid="derived-refresh"><RefreshCw size={15} className={derivedBusy ? 'animate-spin' : ''} /><div className="min-w-0 flex-1"><strong>{derivedBusy ? 'Updating derived views' : 'Derived views updated'}</strong><p>{derivedMessage}</p></div>{derivedBusy ? null : <Button variant="ghost" size="sm" onClick={() => setDerivedMessage(null)}>Dismiss</Button>}</div> : null}
+        {activeView === 'overview' ? <NarrativeWorkflowGuide onOpen={setActiveView} /> : null}
         <div className="narrative-tabs" role="tablist" aria-label="Narrative views">
           <button type="button" role="tab" aria-selected={activeView === 'overview'} className={activeView === 'overview' ? 'is-active' : ''} onClick={() => setActiveView('overview')} data-testid="tab-overview">Event review</button>
           <button type="button" role="tab" aria-selected={activeView === 'radar'} className={activeView === 'radar' ? 'is-active' : ''} onClick={() => setActiveView('radar')} data-testid="tab-radar">Radar</button>

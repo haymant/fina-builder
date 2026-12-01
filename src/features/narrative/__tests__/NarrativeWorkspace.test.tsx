@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { ClaimExplorer, EpisodePanel, EvidencePanel, GraphExplorer, NarrativeWorkspace, OperationalMonitor, ProviderStatusPanel, SetupChecklist, TranscriptDialog } from '../components/NarrativeWorkspace'
+import { ClaimExplorer, EpisodePanel, EvidencePanel, GraphExplorer, NarrativeWorkflowGuide, NarrativeWorkspace, OperationalMonitor, ProviderStatusPanel, SetupChecklist, TranscriptDialog } from '../components/NarrativeWorkspace'
 import type { NarrativeEvidencePage } from '../repository'
 import type { NipClaim, NipEvent, NipExtractionStatus, NipNarrativeGraph, NipPodcastEpisode, NipPodcastSubscription, NipProviderStatus, NipResourceStatus } from '../types'
 
@@ -17,6 +17,21 @@ const narrativeApiMock = vi.hoisted(() => ({
 }))
 
 vi.mock('../api', () => ({ narrativeApi: narrativeApiMock }))
+
+describe('NarrativeWorkflowGuide', () => {
+  it('explains the separate source paths and navigates to the workflow views', () => {
+    const onOpen = vi.fn()
+    render(<NarrativeWorkflowGuide onOpen={onOpen} />)
+    fireEvent.click(screen.getByRole('button', { name: /From acquired source to research views/ }))
+    expect(screen.getByText(/NIP acquisition alone does not populate this lake/)).toBeTruthy()
+    expect(screen.getAllByRole('listitem')[3].textContent).toContain('Run triage')
+    expect(screen.getAllByRole('listitem')[3].textContent).toContain('it does not create a thesis')
+    for (const [label, view] of [['Schedules', 'schedules'], ['Graph', 'graph'], ['Entities', 'entities'], ['Radar', 'radar'], ['Thesis', 'thesis']] as const) {
+      fireEvent.click(screen.getByRole('button', { name: label }))
+      expect(onOpen).toHaveBeenLastCalledWith(view)
+    }
+  })
+})
 
 const event: NipEvent = {
   schema_version: 1,
