@@ -3318,7 +3318,7 @@ mod tests {
         let health = service.health();
         assert_eq!(health.service, "nip-engine");
         assert_eq!(health.readiness, Readiness::Ready);
-        assert_eq!(health.schema_version, 23);
+        assert_eq!(health.schema_version, 24);
 
         let capabilities = service.capabilities();
         assert!(capabilities.features.duckdb_store);
@@ -5072,7 +5072,7 @@ mod tests {
     fn f2_migration_applies_on_fresh_temp_data_dir_and_thesis_round_trips_via_service() {
         let temp = tempdir().unwrap();
         let mut service = service_at(temp.path());
-        assert_eq!(service.health().schema_version, 23);
+        assert_eq!(service.health().schema_version, 24);
 
         let now: DateTime<Utc> = "2026-11-24T16:00:00Z".parse().unwrap();
         let thesis = ThesisRecord {

@@ -192,6 +192,25 @@ describe('EvidencePanel', () => {
     expect(screen.getByText(/not NIP's separate local transcription action/)).toBeTruthy()
   })
 
+  it('explains that same-site evidence rows share one running profile state', () => {
+    const item = {
+      id: 'scraper-item-a', site_id: 'site-a', source_url: 'https://example.test/a', title: 'Episode A',
+      published_at: null, ingested_at: '2026-11-16T08:01:00Z', valid_from: null, valid_to: null,
+      version: 1, content_hash: 'hash-a', extraction_path: ['rss'], run_id: 'run-a', availability_mode: 'live',
+    }
+    const page: NarrativeEvidencePage = {
+      nip_next_cursor: null,
+      unavailable_origins: [],
+      records: [
+        { origin: 'scraper_item', native_id: 'scraper-item-a', item },
+        { origin: 'scraper_item', native_id: 'scraper-item-b', item: { ...item, id: 'scraper-item-b', title: 'Episode B' } },
+      ],
+    }
+    render(<EvidencePanel page={page} loading={false} error={null} onRetry={vi.fn()} onOpenNipEvent={vi.fn()} onRunScraperProfile={vi.fn()} busySiteId="site-a" />)
+    expect(screen.getAllByRole('button', { name: 'Running profile…' })).toHaveLength(2)
+    expect(screen.getByTestId('scraper-profile-running-scope').textContent).toContain('not a separate scrape per event')
+  })
+
   it('reports unavailable origins without hiding available evidence', () => {
     const page: NarrativeEvidencePage = {
       nip_next_cursor: null,

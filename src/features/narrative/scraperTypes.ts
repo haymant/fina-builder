@@ -59,6 +59,30 @@ export interface ScraperSiteInventory {
   credential_status: string
 }
 
+export interface ScraperPodcastProfile {
+  site_id: string
+  name: string
+  kind: 'podcast'
+  enabled: boolean
+  poll_interval_min: number | null
+  politeness_delay_ms: number | null
+  transcript_selector: string | null
+  asr_enabled: boolean | null
+  asr_model: string | null
+  asr_language: string | null
+  asr_initial_prompt: string | null
+  strategy_order: string[] | null
+  drop_selectors: string[] | null
+}
+
+export interface ScraperPodcastProfileResponse {
+  status: string
+  sha256: string
+  profile?: ScraperPodcastProfile
+  site_id?: string
+  backup?: string
+}
+
 export interface ScraperStatus {
   last_run: Record<string, unknown> | null
   lake: {

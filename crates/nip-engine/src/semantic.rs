@@ -3,6 +3,7 @@ use nip_domain::{
     EmbeddingIndexManifest, EventRecord, NarrativeCluster, NarrativeClusterMember,
     SemanticSearchResult,
 };
+use scraper::Html;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -348,7 +349,11 @@ pub fn event_label(event: &EventRecord) -> String {
     let excerpt = event
         .content_text
         .as_deref()
-        .map(|text| excerpt_of(text, 72))
+        .map(|text| {
+            let document = Html::parse_fragment(text);
+            let normalized = document.root_element().text().collect::<Vec<_>>().join(" ");
+            excerpt_of(&normalized, 72)
+        })
         .filter(|text| !text.is_empty());
     excerpt
         .or_else(|| {
@@ -479,6 +484,32 @@ pub fn event_map(events: &[EventRecord]) -> HashMap<String, EventRecord> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_label_strips_html_markup_before_excerpting() {
+        let event = EventRecord {
+            schema_version: 1,
+            event_id: nip_domain::EventId::new("event-html").unwrap(),
+            source_id: nip_domain::SourceId::new("fixture-show").unwrap(),
+            source_native_id: None,
+            canonical_url: None,
+            content_hash: "hash".into(),
+            content_text: Some("<p>For decades, investors relied on bonds.</p>".into()),
+            times: nip_domain::EventTimes {
+                published_at: None,
+                source_updated_at: None,
+                captured_at: "2026-11-18T01:00:00Z".parse().unwrap(),
+                ingested_at: "2026-11-18T01:00:01Z".parse().unwrap(),
+            },
+            revision_of: None,
+            extraction_tier: None,
+            review_status: None,
+        };
+        let label = event_label(&event);
+        assert_eq!(label, "For decades, investors relied on bonds.");
+        assert!(!label.contains("<p>"));
+    }
+
     #[test]
     fn deterministic_provider_is_stable_and_model_switchable() {
         let provider = DeterministicEmbeddingProvider::new(32);

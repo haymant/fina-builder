@@ -10,7 +10,12 @@ const narrativeApiMock = vi.hoisted(() => ({
   deleteSource: vi.fn(async (sourceId: string) => ({ source_id: sourceId, deleted: true })),
   listAcquisitionSourceBindings: vi.fn(async () => []),
 }))
-const scraperApiMock = vi.hoisted(() => ({ scrapeTrigger: vi.fn(async () => ({})), scrapeSchedule: vi.fn(async () => ({})) }))
+const scraperApiMock = vi.hoisted(() => ({
+  scrapeTrigger: vi.fn(async () => ({})),
+  scrapeSchedule: vi.fn(async () => ({})),
+  scrapeSiteProfile: vi.fn(async () => ({ status: 'ok', sha256: 'revision-1', profile: { site_id: 'fina-site-a', name: 'TTU scraper podcast', kind: 'podcast' as const, enabled: true, poll_interval_min: 15, politeness_delay_ms: 1500, transcript_selector: '#player-transcript', asr_enabled: true, asr_model: 'base.en', asr_language: 'en', asr_initial_prompt: 'trends', strategy_order: ['rss', 'transcript'], drop_selectors: [] } })),
+  updateScrapeSiteProfile: vi.fn(async () => ({ status: 'updated', sha256: 'revision-2', site_id: 'fina-site-a', backup: 'profile.yaml.backup' })),
+}))
 vi.mock('../api', () => ({ narrativeApi: narrativeApiMock }))
 vi.mock('../scraperApi', () => ({ scraperApi: scraperApiMock }))
 
@@ -158,8 +163,19 @@ describe('SourcesView (NIP authority)', () => {
     expect(screen.getByTestId('scraper-inventory-row-alpaca-news').textContent).toContain('seeded')
     expect(screen.getByTestId('scraper-inventory-row-alpaca-news').textContent).toContain('recorded')
     expect(screen.getByTestId('scraper-inventory-row-alpaca-news').textContent).toContain('not required')
-    expect(screen.getByText(/Read-only compatibility inventory/i)).toBeTruthy()
+    expect(screen.getByText(/typed editor for polling, politeness, transcript selection and ASR settings/i)).toBeTruthy()
     expect(screen.getByTestId('worker-profile-eligibility').textContent).toContain('1 of 3 YAML profiles')
+  })
+
+  it('loads and saves typed podcast profile settings separately from NIP source CRUD', async () => {
+    await renderView()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit settings' }))
+    expect(await screen.findByRole('dialog', { name: 'Edit scraper profile fina-site-a' })).toBeTruthy()
+    expect(scraperApiMock.scrapeSiteProfile).toHaveBeenCalledWith('fina-site-a')
+    expect((screen.getByLabelText('Transcript CSS selector') as HTMLInputElement).value).toBe('#player-transcript')
+    fireEvent.click(screen.getByRole('button', { name: 'Validate and save' }))
+    await waitFor(() => expect(scraperApiMock.updateScrapeSiteProfile).toHaveBeenCalledWith(expect.objectContaining({ siteId: 'fina-site-a', expectedSha256: 'revision-1', transcriptSelector: '#player-transcript', asrEnabled: true })))
+    expect(await screen.findByText(/Saved and validated fina-site-a/)).toBeTruthy()
   })
 
   it('lists disabled inventory without implying it is a source or probeable', async () => {

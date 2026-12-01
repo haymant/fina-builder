@@ -7,6 +7,8 @@ import type { ScraperSchedule, ScraperSiteInventory, ScraperStorage } from '../s
 import { narrativeRepository } from '../repository'
 import { AddSourceForm, EditSourceForm, KIND_LABELS, kindLabel } from './SourceRegistry'
 import { AcquisitionBindingsDiagnostics } from './AcquisitionBindingsDiagnostics'
+import { scraperApi } from '../scraperApi'
+import type { ScraperPodcastProfileResponse } from '../scraperTypes'
 
 const FAVOURITES_KEY = 'fina.nip.source-favourites.v1'
 
@@ -41,6 +43,16 @@ function kindGroupOf(kind: NipSourceKind): string {
 
 type SourceFilter = 'all' | 'active' | 'paused' | 'errors' | 'removed'
 type SourceSort = 'name' | 'last-checked' | 'errors'
+
+type ScraperProfileDraft = {
+  pollIntervalMin: number
+  politenessDelayMs: number
+  transcriptSelector: string
+  asrEnabled: boolean
+  asrModel: string
+  asrLanguage: string
+  asrInitialPrompt: string
+}
 
 function formatDate(value: string | null | undefined): string {
   if (!value) return '—'
@@ -82,6 +94,12 @@ export function SourcesView({
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [messageIsError, setMessageIsError] = useState(false)
+  const [profileEditId, setProfileEditId] = useState<string | null>(null)
+  const [profileRevision, setProfileRevision] = useState<string | null>(null)
+  const [profileDraft, setProfileDraft] = useState<ScraperProfileDraft | null>(null)
+  const [profileBusy, setProfileBusy] = useState(false)
+  const [profileMessage, setProfileMessage] = useState<string | null>(null)
+  const [profileMessageIsError, setProfileMessageIsError] = useState(false)
 
   const subscriptionBySource = useMemo(
     () => new Map(subscriptions.map((subscription) => [subscription.source_id, subscription])),
@@ -96,6 +114,74 @@ export function SourcesView({
   })])), [sources, subscriptionBySource, scraperSchedules, siteInventory, scraperInventoryKnown])
   const bindingCandidateSiteCount = siteInventory.filter((site) => site.kind === 'podcast' && site.enabled).length
   useEffect(() => { saveFavourites(favourites) }, [favourites])
+
+  const openProfileEditor = async (siteId: string) => {
+    setProfileEditId(siteId)
+    setProfileDraft(null)
+    setProfileRevision(null)
+    setProfileMessage(null)
+    setProfileMessageIsError(false)
+    setProfileBusy(true)
+    try {
+      const result = await scraperApi.scrapeSiteProfile(siteId)
+      const profile = result.profile
+      if (!profile || !result.sha256) throw new Error('Worker returned no editable profile or revision hash.')
+      setProfileRevision(result.sha256)
+      setProfileDraft({
+        pollIntervalMin: profile.poll_interval_min ?? 60,
+        politenessDelayMs: profile.politeness_delay_ms ?? 1000,
+        transcriptSelector: profile.transcript_selector ?? '',
+        asrEnabled: profile.asr_enabled ?? false,
+        asrModel: profile.asr_model ?? 'base.en',
+        asrLanguage: profile.asr_language ?? 'en',
+        asrInitialPrompt: profile.asr_initial_prompt ?? '',
+      })
+    } catch (reason) {
+      setProfileMessage(reason instanceof Error ? reason.message : 'Profile settings could not be loaded.')
+      setProfileMessageIsError(true)
+    } finally { setProfileBusy(false) }
+  }
+
+  const saveProfile = async () => {
+    if (!profileEditId || !profileDraft || !profileRevision) return
+    if (!Number.isInteger(profileDraft.pollIntervalMin) || profileDraft.pollIntervalMin < 1 || profileDraft.pollIntervalMin > 1440) {
+      setProfileMessage('Poll interval must be a whole number from 1 to 1440 minutes.')
+      setProfileMessageIsError(true)
+      return
+    }
+    if (!Number.isInteger(profileDraft.politenessDelayMs) || profileDraft.politenessDelayMs < 0 || profileDraft.politenessDelayMs > 60000) {
+      setProfileMessage('Politeness delay must be a whole number from 0 to 60000 milliseconds.')
+      setProfileMessageIsError(true)
+      return
+    }
+    if (!profileDraft.transcriptSelector.trim() || !profileDraft.asrModel.trim() || !profileDraft.asrLanguage.trim()) {
+      setProfileMessage('Transcript selector, ASR model, and ASR language are required.')
+      setProfileMessageIsError(true)
+      return
+    }
+    setProfileBusy(true)
+    setProfileMessage(null)
+    setProfileMessageIsError(false)
+    try {
+      const result: ScraperPodcastProfileResponse = await scraperApi.updateScrapeSiteProfile({
+        siteId: profileEditId,
+        expectedSha256: profileRevision,
+        pollIntervalMin: profileDraft.pollIntervalMin,
+        politenessDelayMs: profileDraft.politenessDelayMs,
+        transcriptSelector: profileDraft.transcriptSelector.trim(),
+        asrEnabled: profileDraft.asrEnabled,
+        asrModel: profileDraft.asrModel.trim(),
+        asrLanguage: profileDraft.asrLanguage.trim(),
+        asrInitialPrompt: profileDraft.asrInitialPrompt.trim(),
+      })
+      setProfileRevision(result.sha256)
+      setProfileMessage(`Saved and validated ${profileEditId}. Backup: ${result.backup ?? 'created'}; settings apply to subsequent worker runs.`)
+      await onChanged()
+    } catch (reason) {
+      setProfileMessage(reason instanceof Error ? reason.message : 'Profile settings could not be saved.')
+      setProfileMessageIsError(true)
+    } finally { setProfileBusy(false) }
+  }
 
   const filtered = useMemo(() => {
     const needle = search.trim().toLowerCase()
@@ -279,12 +365,12 @@ export function SourcesView({
       </PanelCard>
       <AcquisitionBindingsDiagnostics sources={sources} siteInventory={siteInventory} />
       <PanelCard title="Scraper YAML site inventory" subtitle="Configuration inventory only · separate from NIP sources and recorded schedules" collapsible={false} bodyClassName="narrative-card-body">
-        <p className="text-[10px] text-muted">Read-only compatibility inventory from the acquisition worker, including disabled profiles. To edit a worker site YAML, use the worker-owned file at <code>{storage?.lake_dir ? `${storage.lake_dir.replace(/[\\/]+$/, '')}/_config/sites/<site-id>.yaml` : '$NIP_LAKE_DIR/_config/sites/<site-id>.yaml'}</code> outside this dashboard, then reload/restart the worker and refresh its inventory. This dashboard intentionally does not write YAML. YAML does not create a NIP source or grant rights; review an explicit binding above to authorize acquisition.</p>
+        <p className="text-[10px] text-muted">Inventory from the acquisition worker, including disabled profiles. Podcast profiles have a typed editor for polling, politeness, transcript selection and ASR settings; changes are validated, backed up, and atomically saved by the worker. Other profile types remain read-only here. Editing a worker profile does not create a NIP source or grant rights; review an explicit binding above to authorize acquisition.</p>
         {(scraperInventoryKnown || siteInventory.length > 0) ? <p className="mt-1 text-[10px] text-muted" data-testid="worker-profile-eligibility">The binding selector offers {bindingCandidateSiteCount} of {siteInventory.length} YAML profiles: only enabled podcast profiles are eligible; disabled and other-kind profiles remain visible below but cannot be bound to a podcast source.</p> : null}
         {siteInventory.length ? (
           <div className="mt-2 overflow-x-auto">
             <table className="narrative-table narrative-table-fixed narrative-worker-table" data-testid="scraper-site-inventory">
-              <thead><tr><th>Site</th><th>Kind</th><th>State</th><th>Interval</th><th>Feed URL</th><th>Source seed</th><th>Schedule seed</th><th>Credentials</th></tr></thead>
+              <thead><tr><th>Site</th><th>Kind</th><th>State</th><th>Interval</th><th>Feed URL</th><th>Source seed</th><th>Schedule seed</th><th>Credentials</th><th>Profile</th></tr></thead>
               <tbody>
                 {siteInventory.map((site) => (
                   <tr key={site.site_id} data-testid={`scraper-inventory-row-${site.site_id}`}>
@@ -296,6 +382,7 @@ export function SourcesView({
                     <td title={inventoryStatus(site.source_seed_status)}><span className="block truncate" title={inventoryStatus(site.source_seed_status)}>{inventoryStatus(site.source_seed_status)}</span></td>
                     <td title={inventoryStatus(site.schedule_seed_status)}><span className="block truncate" title={inventoryStatus(site.schedule_seed_status)}>{inventoryStatus(site.schedule_seed_status)}</span></td>
                     <td title={inventoryStatus(site.credential_status)}><span className="block truncate" title={inventoryStatus(site.credential_status)}>{inventoryStatus(site.credential_status)}</span></td>
+                    <td>{site.kind === 'podcast' ? <Button variant="outline" size="sm" onClick={() => void openProfileEditor(site.site_id)}>Edit settings</Button> : <span className="text-[10px] text-muted">Read only</span>}</td>
                   </tr>
                 ))}
               </tbody>
@@ -303,6 +390,31 @@ export function SourcesView({
           </div>
         ) : <p className="mt-2 text-[11px] text-muted" data-testid="scraper-inventory-empty">No YAML site inventory was reported by this status response (it may be loading, unavailable, or from an older sidecar).</p>}
       </PanelCard>
+      {profileEditId ? (
+        <div className="narrative-dialog-backdrop" data-testid="scraper-profile-editor" onMouseDown={() => { if (!profileBusy) setProfileEditId(null) }}>
+          <div className="narrative-dialog" role="dialog" aria-modal="true" aria-label={`Edit scraper profile ${profileEditId}`} onMouseDown={(event) => event.stopPropagation()}>
+            <header className="narrative-dialog-head">
+              <div className="min-w-0"><p className="eyebrow">Worker-owned podcast profile</p><h2 className="mt-1 truncate text-sm font-semibold text-main">{profileEditId}</h2><p className="mt-1 text-[10px] text-muted">Typed fields only · validated before save · previous YAML retained as a backup.</p></div>
+              <Button variant="ghost" size="sm" disabled={profileBusy} onClick={() => setProfileEditId(null)}>Close</Button>
+            </header>
+            <div className="narrative-dialog-body">
+              {profileBusy && !profileDraft ? <p className="text-[11px] text-muted" role="status">Loading current profile settings…</p> : null}
+              {profileDraft ? <div className="grid gap-3 sm:grid-cols-2">
+                <label className="text-[11px] text-main">Poll interval (minutes)<input className="narrative-input mt-1 w-full" type="number" min={1} max={1440} value={profileDraft.pollIntervalMin} onChange={(event) => setProfileDraft({ ...profileDraft, pollIntervalMin: Number(event.target.value) })} /></label>
+                <label className="text-[11px] text-main">Politeness delay (milliseconds)<input className="narrative-input mt-1 w-full" type="number" min={0} max={60000} value={profileDraft.politenessDelayMs} onChange={(event) => setProfileDraft({ ...profileDraft, politenessDelayMs: Number(event.target.value) })} /></label>
+                <label className="text-[11px] text-main sm:col-span-2">Transcript CSS selector<input className="narrative-input mt-1 w-full" value={profileDraft.transcriptSelector} onChange={(event) => setProfileDraft({ ...profileDraft, transcriptSelector: event.target.value })} placeholder="#player-transcript" /></label>
+                <label className="flex items-center gap-2 text-[11px] text-main sm:col-span-2"><input type="checkbox" checked={profileDraft.asrEnabled} onChange={(event) => setProfileDraft({ ...profileDraft, asrEnabled: event.target.checked })} />Allow ASR fallback when the native transcript is missing</label>
+                <label className="text-[11px] text-main">ASR model<input className="narrative-input mt-1 w-full" value={profileDraft.asrModel} onChange={(event) => setProfileDraft({ ...profileDraft, asrModel: event.target.value })} /></label>
+                <label className="text-[11px] text-main">ASR language<input className="narrative-input mt-1 w-full" value={profileDraft.asrLanguage} onChange={(event) => setProfileDraft({ ...profileDraft, asrLanguage: event.target.value })} /></label>
+                <label className="text-[11px] text-main sm:col-span-2">ASR prompt<textarea className="narrative-input mt-1 min-h-16 w-full" value={profileDraft.asrInitialPrompt} onChange={(event) => setProfileDraft({ ...profileDraft, asrInitialPrompt: event.target.value })} /></label>
+              </div> : null}
+              <p className="mt-3 text-[10px] text-muted">Extraction strategy order and drop selectors are preserved as shipped and are not editable in this focused form. ASR requires an ASR-enabled fina-scraper build and available model/runtime; enabling it in the profile alone does not install those components.</p>
+              {profileMessage ? <p className={`mt-3 text-[11px] ${profileMessageIsError ? 'text-red-600' : 'text-main'}`} role={profileMessageIsError ? 'alert' : 'status'}>{profileMessage}</p> : null}
+              <div className="mt-3 flex justify-end gap-2"><Button variant="ghost" size="sm" disabled={profileBusy} onClick={() => setProfileEditId(null)}>Cancel</Button><Button variant="default" size="sm" disabled={profileBusy || !profileDraft || !profileRevision} onClick={() => void saveProfile()}>{profileBusy ? 'Saving…' : 'Validate and save'}</Button></div>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {addOpen ? (
         <div className="narrative-dialog-backdrop" data-testid="add-source-dialog" onMouseDown={() => setAddOpen(false)}>
           <div className="narrative-dialog" role="dialog" aria-modal="true" aria-label="Add a source" onMouseDown={(event) => event.stopPropagation()}>

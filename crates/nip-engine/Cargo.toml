@@ -11,6 +11,7 @@ axum = "0.8"
 nip-domain = { path = "../nip-domain" }
 nip-store = { path = "../nip-store" }
 quick-xml = "0.42"
+scraper = "0.29"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

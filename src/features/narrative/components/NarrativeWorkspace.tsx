@@ -69,6 +69,7 @@ export function EvidencePanel({ page, loading, error, onRetry, onOpenNipEvent, o
   return <PanelCard title="Cross-owner evidence" subtitle="Read-only view · NIP records remain canonical; scraper items retain their native provenance" collapsible={false} bodyClassName="overflow-auto" actions={<Button variant="outline" size="sm" onClick={onRetry} disabled={loading}><RefreshCw size={12} className={loading ? 'animate-spin' : ''} /> Refresh</Button>}>
     {error ? <div className="narrative-notice narrative-notice-warning" role="status"><WifiOff size={15} /><div className="min-w-0 flex-1"><strong>Evidence origin unavailable</strong><p>{error}</p></div></div> : null}
     {profileMessage ? <p className="mb-2 text-[10px] text-muted" role="status" data-testid="scraper-profile-run-message">{profileMessage}</p> : null}
+    {busySiteId ? <p className="mb-2 text-[10px] text-muted" role="status" data-testid="scraper-profile-running-scope">Running one site profile for {busySiteId}; evidence rows with that site ID share this state. This is not a separate scrape per event.</p> : null}
     {page?.unavailable_origins.length ? <p className="mb-2 text-[10px] text-amber-700" role="status">Unavailable origins: {page.unavailable_origins.join(', ')}. Results from available origins remain visible.</p> : null}
     {loading && !page ? <div className="narrative-empty"><RefreshCw size={18} className="animate-spin" /><p>Loading cross-owner evidence…</p></div> : page?.records.length ? <div className="narrative-event-list">{page.records.map(renderRecord)}</div> : <div className="narrative-empty"><Database size={20} /><p>No cross-owner evidence in this view.</p><span>Try another search or as_of value.</span></div>}
   </PanelCard>
@@ -481,9 +482,19 @@ export function NarrativeWorkspace({ view = 'overview', onOpenVideoEpisode, onNi
     try {
       const result = await scraperApi.scrapeTrigger({ sites: [siteId] })
       const status = typeof result.status === 'string' ? result.status : 'completed'
-      const runId = typeof result.run_id === 'string' ? ` · run ${result.run_id}` : ''
+      const runIds = Array.isArray(result.run_ids) ? result.run_ids.filter((value): value is string => typeof value === 'string') : []
+      const runId = runIds.length ? ` · run ${runIds.join(', ')}` : typeof result.run_id === 'string' ? ` · run ${result.run_id}` : ''
       const errorText = typeof result.error === 'string' ? ` · ${result.error}` : ''
-      setScraperProfileMessage(`fina-scraper profile ${siteId}: ${status}${runId}${errorText}. This invokes the configured site pipeline; it does not call NIP transcription.`)
+      const summary = result.summary && typeof result.summary === 'object' ? result.summary as Record<string, unknown> : {}
+      const count = (value: unknown) => typeof value === 'number' ? value : 0
+      const outcomes = typeof result.outputs === 'number'
+        ? ` · ${result.outputs} output items · ${count(result.entities)} entities · ${count(result.claims)} claims`
+        : ''
+      const itemCounts = ['new', 'duplicate', 'updated', 'skipped', 'needs_headless']
+        .filter((key) => count(summary[key]) > 0)
+        .map((key) => `${count(summary[key])} ${key.replace('_', ' ')}`)
+      const diagnostics = itemCounts.length ? ` · ${itemCounts.join(', ')}` : ''
+      setScraperProfileMessage(`fina-scraper site profile ${siteId}: ${status}${runId}${outcomes}${diagnostics}${errorText}. Same-site rows share this single site run. NIP's local transcription action is separate.`)
       await Promise.all([loadEvidence(), load()])
     } catch (reason) {
       setScraperProfileMessage(`fina-scraper profile ${siteId} could not run: ${reason instanceof Error ? reason.message : String(reason)}`)

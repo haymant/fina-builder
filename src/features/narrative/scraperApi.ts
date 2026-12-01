@@ -6,6 +6,7 @@ import type {
   NoveltyResult,
   ScraperEntitiesResponse,
   ScraperItemsResponse,
+  ScraperPodcastProfileResponse,
   ScraperScheduleRecord,
   ScraperStatus,
   ScraperTranscriptListItem,
@@ -35,6 +36,22 @@ export const scraperApi = {
   /** S3: latest run + lake counts + schedules (each with last/next run) + today's budgets. */
   scrapeStatus: (runId?: string) =>
     call<ScraperStatus>('scrape_status', runId ? { run_id: runId } : {}),
+  /** Read a typed podcast profile without exposing arbitrary YAML editing. */
+  scrapeSiteProfile: (siteId: string) =>
+    call<ScraperPodcastProfileResponse>('scrape_site_profile', { site_id: siteId }),
+  /** Update only supported profile fields, guarded by the previously read revision hash. */
+  updateScrapeSiteProfile: (args: { siteId: string; expectedSha256: string; pollIntervalMin: number; politenessDelayMs: number; transcriptSelector: string; asrEnabled: boolean; asrModel: string; asrLanguage: string; asrInitialPrompt: string }) =>
+    call<ScraperPodcastProfileResponse>('scrape_site_profile', {
+      site_id: args.siteId,
+      expected_sha256: args.expectedSha256,
+      poll_interval_min: args.pollIntervalMin,
+      politeness_delay_ms: args.politenessDelayMs,
+      transcript_selector: args.transcriptSelector,
+      asr_enabled: args.asrEnabled,
+      asr_model: args.asrModel,
+      asr_language: args.asrLanguage,
+      asr_initial_prompt: args.asrInitialPrompt,
+    }),
   /** Record (create/update) a schedule. The MCP records it; it does not execute it. */
   scrapeSchedule: (args: { siteId: string; pollIntervalMin: number; enabled?: boolean; llmDailyBudget?: number; thesisDailyBudget?: number }) =>
     call<ScraperScheduleRecord>('scrape_schedule', {
