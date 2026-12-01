@@ -162,12 +162,38 @@ export function SourcesView({
       })
       const state = action === 'pause' ? 'paused' : action === 'resume' ? 'active' : 'removed'
       await narrativeRepository.setSourcesLifecycle(actions, state)
-      setMessage(`${actions.length} source${actions.length === 1 ? '' : 's'} ${action === 'remove' ? 'removed' : action === 'pause' ? 'paused' : 'resumed'} through NIP.`)
+      setMessage(action === 'remove'
+        ? `${actions.length} source${actions.length === 1 ? '' : 's'} marked removed and hidden from active lists. NIP retains them for audit; use Delete on a source with no retained events to permanently erase it.`
+        : `${actions.length} source${actions.length === 1 ? '' : 's'} ${action === 'pause' ? 'paused' : 'resumed'} through NIP.`)
       setSelected(new Set())
+      if (action === 'remove') setFilter('active')
       await onChanged()
     } catch (reason) {
       setMessageIsError(true)
       setMessage(reason instanceof Error ? reason.message : 'The bulk action failed.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const deleteSource = async (source: NipSource) => {
+    if (source.event_count > 0) return
+    if (!window.confirm(`Permanently delete “${source.display_name}”? This cannot be undone. Sources with retained events can only be marked removed.`)) return
+    setBusy(true)
+    setMessage(null)
+    setMessageIsError(false)
+    try {
+      const ownership = ownershipBySource.get(source.source_id)
+      if (!ownership) throw new Error('NIP source ownership could not be verified; nothing was deleted.')
+      await narrativeRepository.deleteSource({ ownership, subscription: subscriptionBySource.get(source.source_id) })
+      setSelected((current) => { const next = new Set(current); next.delete(source.source_id); return next })
+      setFavourites((current) => { const next = new Set(current); next.delete(source.source_id); return next })
+      if (drawerId === source.source_id) setDrawerId(null)
+      setMessage(`Source “${source.display_name}” permanently deleted from NIP, including its podcast subscription.`)
+      await onChanged()
+    } catch (reason) {
+      setMessageIsError(true)
+      setMessage(reason instanceof Error ? reason.message : 'The NIP source could not be deleted.')
     } finally {
       setBusy(false)
     }
@@ -183,6 +209,7 @@ export function SourcesView({
       <PanelCard title="Sources" subtitle="One owner-aware view · source IDs stay namespaced · rights gate unchanged" collapsible={false} bodyClassName="narrative-card-body" actions={<Button size="sm" onClick={() => setAddOpen(true)} data-testid="add-source-open">Add source</Button>}>
         <p className="mb-2 text-[10px] text-muted" data-testid="narrative-storage-paths">NIP_LAKE_DIR: <code>{storage?.lake_dir ?? 'loading'}</code> · derived NIP_DATA_DIR: <code>{storage?.data_dir ?? 'loading'}</code> · DuckDB and scraper Parquet remain separate stores; rows are not auto-imported.</p>
         <p className="mb-2 text-[10px] text-muted" data-testid="source-prefill-entry-hint">To prefill a podcast source from YAML, choose <strong>Add source</strong>, keep Source kind as Podcast, then select an enabled profile under <strong>Start from worker profile</strong>. This copies its ID, name, feed URL, and poll interval; rights confirmation remains yours.</p>
+        <p className="mb-2 text-[10px] text-muted" data-testid="source-run-now-hint">To fetch a source manually, open <strong>Schedules → NIP acquisition runs → Run now</strong>. The control is shown for podcast sources, but is enabled only after the source is active, rights-approved, and explicitly bound to an enabled podcast worker profile with the same feed URL.</p>
         <div className="flex flex-wrap items-center gap-2">
           <label className="flex min-w-52 flex-1 items-center gap-2 text-[11px] text-muted"><Search size={13} /><input type="search" aria-label="Search sources" placeholder="Search name, locator, topics…" value={search} onChange={(event) => setSearch(event.target.value)} data-testid="sources-search" className="min-w-0 flex-1" /></label>
           <label className="text-[11px] text-muted">Sort <select aria-label="Sort sources" value={sort} onChange={(event) => setSort(event.target.value as SourceSort)} data-testid="sources-sort"><option value="name">Name</option><option value="last-checked">Last checked</option><option value="errors">Error count</option></select></label>
@@ -202,7 +229,7 @@ export function SourcesView({
             <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>Clear</Button>
           </div>
         ) : null}
-        {message ? <p className={`mt-2 text-[10px] ${messageIsError ? 'text-red-600' : 'text-muted'}`} role={messageIsError ? 'alert' : 'status'}>{message}</p> : null}
+        {message ? <p className={`mt-2 text-[10px] ${messageIsError ? 'text-red-600' : 'text-muted'}`} role={messageIsError ? 'alert' : 'status'} data-testid="sources-action-message">{message}</p> : null}
         {groups.length ? groups.map((group) => (
           <section key={group.id} className="mt-3" data-testid={`sources-group-${group.id}`}>
             <button type="button" className="flex w-full items-center gap-2 text-left text-xs font-semibold text-main" aria-expanded={!collapsedGroups.has(group.id)} onClick={() => setCollapsedGroups((current) => { const next = new Set(current); if (next.has(group.id)) next.delete(group.id); else next.add(group.id); return next })}>
@@ -223,7 +250,7 @@ export function SourcesView({
                         <tr key={source.source_id} data-testid={`source-table-row-${source.source_id}`} data-source-origin={ownership.persistedOrigin} data-native-reference={JSON.stringify(ownership.reference)} onClick={() => openSourceEditor(source.source_id)} className="cursor-pointer">
                           <td onClick={(event) => event.stopPropagation()}><input type="checkbox" aria-label={`Select ${source.display_name}`} checked={selected.has(source.source_id)} onChange={() => toggleSelected(source.source_id)} data-testid={`source-select-${source.source_id}`} /></td>
                           <td onClick={(event) => event.stopPropagation()}><button type="button" aria-label={`Favourite ${source.display_name}`} aria-pressed={favourites.has(source.source_id)} onClick={() => toggleFavourite(source.source_id)} data-testid={`source-favourite-${source.source_id}`}><Star size={13} fill={favourites.has(source.source_id) ? 'currentColor' : 'none'} /></button></td>
-                          <td title={`${source.display_name} · ${source.locator ?? 'No locator'}`}><div className="flex min-w-0 items-start gap-2"><div className="min-w-0 flex-1"><strong className="block truncate text-xs text-main">{source.display_name}</strong><span className="block truncate text-[10px] text-muted" title={source.locator ?? 'No locator'}>{source.locator ?? 'No locator'}</span></div><Button className="shrink-0" size="sm" variant="outline" disabled={source.state === 'removed'} title={source.state === 'removed' ? 'Restore the source before editing' : 'Edit NIP source'} onClick={(event) => { event.stopPropagation(); openSourceEditor(source.source_id) }} aria-label={`Edit ${source.display_name}`} data-testid={`source-edit-${source.source_id}`}>Edit</Button></div></td>
+                          <td title={`${source.display_name} · ${source.locator ?? 'No locator'}`}><div className="flex min-w-0 items-start gap-2"><div className="min-w-0 flex-1"><strong className="block truncate text-xs text-main">{source.display_name}</strong><span className="block truncate text-[10px] text-muted" title={source.locator ?? 'No locator'}>{source.locator ?? 'No locator'}</span></div><div className="flex shrink-0 gap-1"><Button className="shrink-0" size="sm" variant="outline" disabled={source.state === 'removed'} title={source.state === 'removed' ? 'Restore the source before editing' : 'Edit NIP source'} onClick={(event) => { event.stopPropagation(); openSourceEditor(source.source_id) }} aria-label={`Edit ${source.display_name}`} data-testid={`source-edit-${source.source_id}`}>Edit</Button><Button className="shrink-0" size="sm" variant="outline" disabled={busy || source.event_count > 0} title={source.event_count > 0 ? `Cannot permanently delete: ${source.event_count} retained NIP event${source.event_count === 1 ? '' : 's'} refer to this source. Use Remove to archive it.` : 'Permanently delete this source and its subscription'} onClick={(event) => { event.stopPropagation(); void deleteSource(source) }} aria-label={`Delete ${source.display_name}`} data-testid={`source-delete-${source.source_id}`}>Delete</Button></div></div></td>
                           <td title={kindLabel(source.kind)}>{kindLabel(source.kind)}</td>
                           <td title="NIP"><span className="narrative-chip" data-owner={ownership.owner} data-testid={`source-managed-by-${source.source_id}`}>NIP</span></td>
                           <td title={source.state}><span className="narrative-chip" data-testid={`source-state-${source.source_id}`}>{source.state}</span></td>
@@ -262,13 +289,13 @@ export function SourcesView({
                 {siteInventory.map((site) => (
                   <tr key={site.site_id} data-testid={`scraper-inventory-row-${site.site_id}`}>
                     <td title={`${site.display_name} · ${site.site_id}`}><strong className="block truncate text-xs text-main">{site.display_name}</strong><span className="block truncate text-[10px] text-muted">{site.site_id}</span></td>
-                    <td title={site.kind}>{site.kind}</td>
+                    <td title={site.kind}><span className="block truncate" title={site.kind}>{site.kind}</span></td>
                     <td title={site.enabled ? 'enabled' : 'disabled'}><span className="narrative-chip" data-testid={`scraper-inventory-enabled-${site.site_id}`}>{site.enabled ? 'enabled' : 'disabled'}</span></td>
-                    <td title={`${site.poll_interval_min} min`}>{site.poll_interval_min} min</td>
-                    <td title={site.feed_url || '—'}>{site.feed_url || '—'}</td>
-                    <td title={inventoryStatus(site.source_seed_status)}>{inventoryStatus(site.source_seed_status)}</td>
-                    <td title={inventoryStatus(site.schedule_seed_status)}>{inventoryStatus(site.schedule_seed_status)}</td>
-                    <td title={inventoryStatus(site.credential_status)}>{inventoryStatus(site.credential_status)}</td>
+                    <td title={`${site.poll_interval_min} min`}><span className="block truncate" title={`${site.poll_interval_min} min`}>{site.poll_interval_min} min</span></td>
+                    <td title={site.feed_url || '—'}><span className="block truncate" title={site.feed_url || '—'}>{site.feed_url || '—'}</span></td>
+                    <td title={inventoryStatus(site.source_seed_status)}><span className="block truncate" title={inventoryStatus(site.source_seed_status)}>{inventoryStatus(site.source_seed_status)}</span></td>
+                    <td title={inventoryStatus(site.schedule_seed_status)}><span className="block truncate" title={inventoryStatus(site.schedule_seed_status)}>{inventoryStatus(site.schedule_seed_status)}</span></td>
+                    <td title={inventoryStatus(site.credential_status)}><span className="block truncate" title={inventoryStatus(site.credential_status)}>{inventoryStatus(site.credential_status)}</span></td>
                   </tr>
                 ))}
               </tbody>

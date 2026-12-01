@@ -63,7 +63,8 @@ describe('SchedulesView (NIP authority)', () => {
     expect(screen.getByText(/Legacy worker schedule CRUD, trigger and backload operations remain unavailable/i)).toBeTruthy()
     expect(screen.queryByTestId('schedule-form')).toBeNull()
     expect(screen.queryByTestId('backload-form')).toBeNull()
-    expect(screen.queryByRole('button', { name: /run now|pause|backload/i })).toBeNull()
+    expect((screen.getByTestId('acquisition-run-now-nip-show') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: /pause|backload/i })).toBeNull()
   })
 
   it('shows compatibility budgets and storage paths without implying NIP event import', async () => {
@@ -92,7 +93,7 @@ describe('SchedulesView (NIP authority)', () => {
     await renderView({ status: null, sidecarError: 'connect ECONNREFUSED 127.0.0.1:8798' })
     expect(screen.getByTestId('legacy-schedule-sidecar-error').textContent).toContain('No worker schedule can be edited or triggered')
     expect(screen.getByTestId('scraper-storage-unavailable').textContent).toContain('Unavailable')
-    expect(screen.queryByRole('button', { name: /run now/i })).toBeNull()
+    expect((screen.getByTestId('acquisition-run-now-nip-show') as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('runs an explicitly bound eligible source through NIP and displays the acquisition job', async () => {
@@ -108,5 +109,24 @@ describe('SchedulesView (NIP authority)', () => {
     await waitFor(() => expect(narrativeApiMock.triggerNipAcquisition).toHaveBeenCalledWith('nip-show'))
     expect((await screen.findByTestId('acquisition-job-job-manual-1')).textContent).toContain('running')
     expect(screen.getByTestId('acquisition-run-notice').textContent).toContain('Submitted NIP acquisition job')
+  })
+
+  it('shows Run now with the missing binding reason for a newly added podcast source', async () => {
+    const newSource: NipSource = { ...sources[0], source_id: 'new-source', display_name: 'New source', state: 'active', rights_status: 'approved', event_count: 0, episode_count: 0 }
+    render(<SchedulesView status={status} sidecarError={null} resource={resource} subscriptions={[]} sources={[newSource]} />)
+    const button = await screen.findByTestId('acquisition-run-now-new-source') as HTMLButtonElement
+    expect(button.disabled).toBe(true)
+    expect(screen.getByTestId('acquisition-run-reason-new-source').textContent).toContain('No reviewed binding')
+  })
+
+  it('hides removed subscriptions from the polling table unless the archive is opened', async () => {
+    const removedSubscription: NipPodcastSubscription = { ...subscriptions[0], state: 'removed' }
+    const removedSource: NipSource = { ...sources[0], state: 'removed' }
+    render(<SchedulesView status={status} sidecarError={null} resource={resource} subscriptions={[removedSubscription]} sources={[removedSource]} />)
+    await screen.findByTestId('acquisition-jobs-empty')
+    expect(screen.queryByTestId('nip-subscription-row-nip-show')).toBeNull()
+    expect(screen.getByTestId('toggle-removed-subscriptions').textContent).toBe('Show removed subscriptions')
+    fireEvent.click(screen.getByTestId('toggle-removed-subscriptions'))
+    expect(screen.getByTestId('nip-subscription-row-nip-show').textContent).toContain('removed')
   })
 })

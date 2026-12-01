@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SourcesView } from '../components/SourcesView'
 import type { NipEvent, NipPodcastSubscription, NipSource } from '../types'
 import type { ScraperSchedule, ScraperSiteInventory } from '../scraperTypes'
@@ -7,6 +7,7 @@ import type { ScraperSchedule, ScraperSiteInventory } from '../scraperTypes'
 const narrativeApiMock = vi.hoisted(() => ({
   setSourceState: vi.fn(async () => ({})),
   setPodcastSubscriptionState: vi.fn(async () => ({})),
+  deleteSource: vi.fn(async (sourceId: string) => ({ source_id: sourceId, deleted: true })),
   listAcquisitionSourceBindings: vi.fn(async () => []),
 }))
 const scraperApiMock = vi.hoisted(() => ({ scrapeTrigger: vi.fn(async () => ({})), scrapeSchedule: vi.fn(async () => ({})) }))
@@ -33,6 +34,7 @@ const siteInventory: ScraperSiteInventory[] = [
 const events: NipEvent[] = []
 
 beforeEach(() => vi.clearAllMocks())
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 async function renderView(inventory: ScraperSiteInventory[] = siteInventory, inventoryKnown = true, viewSources: NipSource[] = sources) {
   const rendered = render(<SourcesView sources={viewSources} subscriptions={subscriptions} events={events} scraperSchedules={schedules} siteInventory={inventory} scraperInventoryKnown={inventoryKnown} onChanged={vi.fn(async () => {})} />)
@@ -97,15 +99,31 @@ describe('SourcesView (NIP authority)', () => {
     expect(screen.queryByTestId('edit-source-local-notes')).toBeNull()
   })
 
+  it('permanently deletes a source with no retained events after confirmation', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await renderView()
+    const deleteButton = screen.getByTestId('source-delete-local-notes') as HTMLButtonElement
+    expect(deleteButton.disabled).toBe(false)
+    fireEvent.click(deleteButton)
+    await waitFor(() => expect(narrativeApiMock.deleteSource).toHaveBeenCalledWith('local-notes'))
+    expect(screen.getByTestId('sources-action-message').textContent).toContain('permanently deleted from NIP')
+  })
+
+  it('disables permanent deletion while retained events reference a source', async () => {
+    await renderView()
+    expect((screen.getByTestId('source-delete-ttu-podcast') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByTestId('source-delete-ttu-podcast').getAttribute('title')).toContain('4 retained NIP events')
+  })
+
   it('keeps Edit beside the source name and truncates long table values with hover titles', async () => {
     await renderView()
     const table = screen.getByTestId('sources-table-podcast')
     expect(table.className).toContain('narrative-table-fixed')
-    const edit = screen.getByTestId('source-edit-ttu-podcast')
-    expect(edit.parentElement?.parentElement?.title).toContain('TTU Podcast')
+    expect(screen.getByTestId('source-table-row-ttu-podcast').querySelector('td:nth-child(3)')?.getAttribute('title')).toContain('TTU Podcast')
     expect(screen.getByTestId('source-table-row-ttu-podcast').querySelector('[title="https://example.com/feed.xml"]')).toBeTruthy()
-    const workerFeed = screen.getByText('https://example.com/feed.xml', { selector: 'td' })
-    expect(workerFeed.getAttribute('title')).toBe('https://example.com/feed.xml')
+    const workerFeed = screen.getByTestId('scraper-inventory-row-fina-site-a').querySelector('td:nth-child(5) span')
+    expect(workerFeed?.getAttribute('title')).toBe('https://example.com/feed.xml')
+    expect(workerFeed?.className).toContain('truncate')
     expect(screen.getByTestId('scraper-site-inventory').className).toContain('narrative-worker-table')
   })
 

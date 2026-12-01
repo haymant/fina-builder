@@ -956,6 +956,10 @@ impl Store {
             params![source_id.as_str()],
         )?;
         transaction.execute(
+            "DELETE FROM nip_source_registry_overlay WHERE source_id = ?",
+            params![source_id.as_str()],
+        )?;
+        transaction.execute(
             "DELETE FROM nip_sources WHERE source_id = ?",
             params![source_id.as_str()],
         )?;
@@ -9864,11 +9868,38 @@ mod tests {
                 "2026-11-17T13:00:00Z".parse().unwrap(),
             )
             .unwrap();
+        assert!(store
+            .update_source(
+                &reusable.source_id,
+                &SourceUpdate {
+                    display_name: Some("Overlay name that must not survive".into()),
+                    ..SourceUpdate::default()
+                },
+                "2026-11-17T13:01:00Z".parse().unwrap(),
+            )
+            .unwrap());
         assert_eq!(store.delete_source(&reusable.source_id).unwrap(), 0);
+        let overlay_count: i64 = store
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM nip_source_registry_overlay WHERE source_id = ?",
+                params![reusable.source_id.as_str()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(overlay_count, 0);
         let invalidated = store.acquisition_binding("reusable-site").unwrap().unwrap();
         assert_eq!(invalidated.state, "unbound");
         assert_eq!(invalidated.reviewed_by, "system:source-deletion");
         store.insert_source(&reusable).unwrap();
+        assert_eq!(
+            store
+                .source(&reusable.source_id)
+                .unwrap()
+                .unwrap()
+                .display_name,
+            reusable.display_name
+        );
         assert_eq!(
             store
                 .acquisition_binding("reusable-site")

@@ -80,14 +80,14 @@ async function stubFixtureScraperInventory(page: Page) {
   })
 }
 
-async function addFixtureFeed(page: Page, sourceId: string) {
+async function addFixtureFeed(page: Page, sourceId: string, feedFile = 'feed.xml') {
   const fixturePort = process.env.NIP_FIXTURE_PORT ?? '8795'
   await page.getByTestId('tab-sources').click()
   await page.getByTestId('add-source-open').click()
   const dialog = page.getByRole('dialog', { name: 'Add a source' })
   const form = dialog.getByTestId('add-source-form')
   await form.getByLabel('Source ID').fill(sourceId)
-  await form.getByLabel('Podcast feed URL').fill(`http://127.0.0.1:${fixturePort}/fixture/feed.xml`)
+  await form.getByLabel('Podcast feed URL').fill(`http://127.0.0.1:${fixturePort}/fixture/${feedFile}`)
   await form.getByLabel('Show name').fill('E2E Journey Corpus')
   await form.getByLabel('Rights statement').fill('Synthetic fixture approved for local processing and retention.')
   const approve = form.getByRole('button', { name: 'Approve and sync' })
@@ -136,6 +136,13 @@ async function addAndBindAcquisitionFixture(page: Page, sourceId: string, nip: A
   expect(persistedEditedSources).toEqual(expect.arrayContaining([
     expect.objectContaining({ source_id: sourceId, display_name: editedDisplayName }),
   ]))
+
+  await page.getByTestId('tab-schedules').click()
+  const unboundRunNow = page.getByTestId(`acquisition-run-now-${sourceId}`)
+  await expect(unboundRunNow).toBeVisible()
+  await expect(unboundRunNow).toBeDisabled()
+  await expect(page.getByTestId(`acquisition-run-reason-${sourceId}`)).toContainText('No reviewed binding')
+  await page.getByTestId('tab-sources').click()
 
   const bindingForm = page.getByTestId('acquisition-binding-form')
   await expect(bindingForm.getByLabel('Worker profile').locator('option')).toHaveCount(2)
@@ -350,14 +357,36 @@ test('an empty disposable NIP lake reaches a thesis-origin video episode without
     const errors = await page.getByRole('alert').allTextContents()
     return JSON.stringify({ state: record?.state, errors })
   }).toContain('"state":"removed"')
+  await expect(page.getByTestId('sources-action-message')).toContainText('marked removed and hidden from active lists')
+  await expect(page.getByTestId(`source-table-row-${acquisitionSourceId}`)).toHaveCount(0)
+  await page.getByTestId('sources-filter-removed').click()
   await expect(page.getByTestId(`source-state-${acquisitionSourceId}`)).toHaveText('removed')
   const persistedRemovedSource = await nip<Array<{ source_id: string; state: string }>>('list_sources', { include_removed: true })
   expect(persistedRemovedSource).toEqual(expect.arrayContaining([
     expect.objectContaining({ source_id: acquisitionSourceId, state: 'removed' }),
   ]))
+  await page.getByTestId('sources-filter-active').click()
 
   const sourceId = `e2e-journey-${runId}`
   await addFixtureFeed(page, sourceId)
+  const deletableSourceId = `e2e-delete-${runId}`
+  await addFixtureFeed(page, deletableSourceId, 'multi-speaker-feed.xml')
+  await page.getByTestId('tab-sources').click()
+  page.once('dialog', (dialog) => dialog.accept())
+  await page.getByTestId(`source-delete-${deletableSourceId}`).click()
+  await expect(page.getByTestId('sources-action-message')).toContainText('permanently deleted from NIP')
+  await expect.poll(async () => {
+    const currentSources = await nip<Array<{ source_id: string }>>('list_sources', { include_removed: true })
+    return currentSources.some((source) => source.source_id === deletableSourceId)
+  }).toBe(false)
+  await expect.poll(async () => {
+    const currentSubscriptions = await nip<Array<{ source_id: string }>>('list_podcast_subscriptions')
+    return currentSubscriptions.some((subscription) => subscription.source_id === deletableSourceId)
+  }).toBe(false)
+  await page.getByTestId('tab-overview').click()
+  await page.getByTestId('tab-sources').click()
+  await page.getByTestId(`source-table-row-${sourceId}`).waitFor({ state: 'visible' })
+  await page.getByTestId('tab-overview').click()
   await expect(page.getByText('Policy outlook fixture')).toBeVisible()
   await page.getByRole('button', { name: 'Transcribe locally' }).click()
   await expect(page.getByText('Transcript committed.', { exact: false })).toBeVisible({ timeout: 120_000 })

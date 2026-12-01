@@ -55,6 +55,7 @@ export function SchedulesView({
   const [acquisitionNotice, setAcquisitionNotice] = useState<string | null>(null)
   const [loadingAcquisitions, setLoadingAcquisitions] = useState(false)
   const [busySource, setBusySource] = useState<string | null>(null)
+  const [showRemovedSubscriptions, setShowRemovedSubscriptions] = useState(false)
   const fetchAcquisitions = useCallback(() => Promise.all([
     narrativeApi.listAcquisitionSourceBindings(),
     narrativeApi.listAcquisitionJobs(undefined, 25),
@@ -92,7 +93,17 @@ export function SchedulesView({
     const timer = window.setInterval(() => void refreshAcquisitions(false), 2500)
     return () => window.clearInterval(timer)
   }, [jobs, refreshAcquisitions])
-  const eligibleSources = sources.filter((source) => source.kind === 'podcast' && source.state === 'active' && source.rights_status === 'approved' && bindings.some((binding) => binding.source_id === source.source_id && binding.explicit && binding.state === 'bound'))
+  const podcastSources = sources.filter((source) => source.kind === 'podcast')
+  const matchingBindingFor = (source: NipSource) => bindings.find((binding) => binding.source_id === source.source_id && binding.explicit && binding.state === 'bound')
+  const ineligibleReason = (source: NipSource): string | null => {
+    if (source.state !== 'active') return `Source is ${source.state}; resume it in Sources first.`
+    if (source.rights_status !== 'approved') return `Rights are ${source.rights_status}; approve the source in Sources first.`
+    if (!source.locator) return 'Feed URL is missing; edit the source in Sources first.'
+    if (!matchingBindingFor(source)) return 'No reviewed binding; bind this source to an enabled podcast worker in Sources → Acquisition worker bindings.'
+    return null
+  }
+  const visibleSubscriptions = subscriptions.filter((subscription) => showRemovedSubscriptions || subscription.state !== 'removed')
+  const removedSubscriptionCount = subscriptions.filter((subscription) => subscription.state === 'removed').length
   const runNow = async (source: NipSource) => {
     setBusySource(source.source_id)
     setAcquisitionError(null)
@@ -115,10 +126,11 @@ export function SchedulesView({
     <PanelCard title="NIP podcast subscriptions" subtitle="NIP owns source identity, lifecycle, and polling intent; subscription state below is read directly from NIP" collapsible={false} bodyClassName="narrative-card-body">
       <p className="text-[11px] text-muted">NIP owns the schedule intent and acquisition record. Use Sources to review a worker binding; only active podcast sources with approved rights and an explicit current binding can be run manually here.</p>
       {resource ? <p className="mt-2 text-[10px] text-muted" data-testid="nip-scheduler-status">NIP scheduler: every {resource.scheduler_interval_seconds / 3600}h · {resource.scheduler_state}</p> : <p className="mt-2 text-[10px] text-muted" data-testid="nip-scheduler-status">NIP scheduler status unavailable.</p>}
-      {subscriptions.length ? <div className="mt-3 overflow-x-auto">
+      {removedSubscriptionCount ? <div className="mt-2 flex flex-wrap items-center justify-between gap-2"><p className="text-[10px] text-muted">{removedSubscriptionCount} removed subscription{removedSubscriptionCount === 1 ? '' : 's'} retained for audit, not scheduled for polling.</p><Button size="sm" variant="ghost" onClick={() => setShowRemovedSubscriptions((shown) => !shown)} data-testid="toggle-removed-subscriptions">{showRemovedSubscriptions ? 'Hide removed subscriptions' : 'Show removed subscriptions'}</Button></div> : null}
+      {visibleSubscriptions.length ? <div className="mt-3 overflow-x-auto">
         <table className="narrative-table" data-testid="nip-subscriptions-table">
           <thead><tr><th>Podcast source</th><th>Source state</th><th>Subscription state</th><th>Poll interval</th><th>Last checked</th><th>Next poll</th><th>Health</th></tr></thead>
-          <tbody>{subscriptions.map((subscription) => {
+          <tbody>{visibleSubscriptions.map((subscription) => {
             const source = sourceById.get(subscription.source_id)
             const health = subscription.last_error_code
               ? `${subscription.last_error_code} · ${subscription.consecutive_failures} failure${subscription.consecutive_failures === 1 ? '' : 's'}`
@@ -134,21 +146,22 @@ export function SchedulesView({
             </tr>
       })}</tbody>
         </table>
-      </div> : <p className="mt-3 text-[11px] text-muted" data-testid="nip-subscriptions-empty">No NIP podcast subscriptions. Worker profiles remain unbound unless a reviewer explicitly binds them.</p>}
+      </div> : <p className="mt-3 text-[11px] text-muted" data-testid="nip-subscriptions-empty">{removedSubscriptionCount && !showRemovedSubscriptions ? 'No active NIP podcast subscriptions. Removed subscriptions are archived above and are not scheduled.' : 'No NIP podcast subscriptions. Worker profiles remain unbound unless a reviewer explicitly binds them.'}</p>}
     </PanelCard>
 
     <PanelCard title="NIP acquisition runs" subtitle="Manual Run now submits a NIP-owned job; scheduled polling continues independently" collapsible={false} bodyClassName="narrative-card-body" actions={<Button size="sm" variant="outline" disabled={loadingAcquisitions} onClick={() => void refreshAcquisitions()} data-testid="refresh-acquisition-jobs">{loadingAcquisitions ? 'Refreshing…' : 'Refresh jobs'}</Button>}>
       <p className="text-[10px] text-muted">Run now does not edit a schedule or invoke the legacy scraper trigger. NIP verifies the current binding, feed locator, source state and rights again before calling the worker. Active jobs refresh automatically.</p>
       {acquisitionError ? <p className="mt-2 text-[11px] text-red-600" role="alert" data-testid="acquisition-run-error">NIP acquisition operation failed: {acquisitionError}</p> : null}
       {acquisitionNotice ? <p className="mt-2 text-[11px] text-muted" role="status" data-testid="acquisition-run-notice">{acquisitionNotice}</p> : null}
-      {eligibleSources.length ? <div className="mt-3 space-y-2" data-testid="eligible-acquisition-sources">{eligibleSources.map((source) => {
-        const matchingBinding = bindings.find((binding) => binding.source_id === source.source_id && binding.explicit && binding.state === 'bound')!
+      {podcastSources.length ? <div className="mt-3 space-y-2" data-testid="eligible-acquisition-sources">{podcastSources.map((source) => {
+        const matchingBinding = matchingBindingFor(source)
+        const reason = ineligibleReason(source)
         const active = jobs.some((job) => job.source_id === source.source_id && (job.state === 'queued' || job.state === 'running'))
         return <article className="evidence-card flex flex-wrap items-center justify-between gap-2" key={source.source_id} data-testid={`acquisition-source-${source.source_id}`}>
-          <div className="min-w-0"><strong className="text-xs text-main">{source.display_name}</strong><p className="text-[10px] text-muted">{source.source_id} · worker profile {matchingBinding.worker_site_id} · every {source.poll_interval_minutes} min</p><p className="break-all text-[10px] text-muted">{source.locator}</p></div>
-          <Button size="sm" variant="outline" disabled={Boolean(busySource) || active || loadingAcquisitions} onClick={() => void runNow(source)} data-testid={`acquisition-run-now-${source.source_id}`}>{busySource === source.source_id ? 'Submitting…' : active ? 'Acquisition running…' : 'Run now'}</Button>
+          <div className="min-w-0"><strong className="text-xs text-main">{source.display_name}</strong><p className="text-[10px] text-muted">{source.source_id} · {matchingBinding ? `worker profile ${matchingBinding.worker_site_id}` : 'no worker binding'} · every {source.poll_interval_minutes} min</p><p className="truncate text-[10px] text-muted" title={source.locator ?? 'Feed URL missing'}>{source.locator ?? 'Feed URL missing'}</p>{reason ? <p className="text-[10px] text-amber-700" data-testid={`acquisition-run-reason-${source.source_id}`}>{reason}</p> : null}</div>
+          <Button size="sm" variant="outline" disabled={Boolean(reason) || Boolean(busySource) || active || loadingAcquisitions} title={reason ?? (active ? 'An acquisition job is already running for this source.' : 'Run this NIP source now')} onClick={() => void runNow(source)} data-testid={`acquisition-run-now-${source.source_id}`}>{busySource === source.source_id ? 'Submitting…' : active ? 'Acquisition running…' : 'Run now'}</Button>
         </article>
-      })}</div> : <div className="mt-3 rounded border border-line bg-panel p-2" data-testid="no-eligible-acquisition-sources"><p className="text-[11px] text-main">No Run now button is shown because there is no source with all required evidence.</p><p className="mt-1 text-[10px] text-muted">A podcast source must be active, rights-approved, and explicitly bound to a currently enabled podcast worker profile with the same feed locator. Review Sources → Acquisition worker bindings, then refresh. This is a NIP capability; rebuilding the compatibility worker sidecar will not create a binding or make an ineligible source runnable.</p>{!bindings.length && !acquisitionError ? <p className="mt-1 text-[10px] text-muted">NIP currently reports no bindings; if bindings are configured but unavailable, refresh or check the NIP service/frontend version.</p> : null}</div>}
+      })}</div> : <div className="mt-3 rounded border border-line bg-panel p-2" data-testid="no-eligible-acquisition-sources"><p className="text-[11px] text-main">No podcast NIP source is available to run yet.</p><p className="mt-1 text-[10px] text-muted">Add a podcast source, approve its rights, and create an explicit worker binding in Sources. Its Run now control will appear here, initially disabled with the missing requirement.</p></div>}
       {jobs.length ? <div className="mt-4 overflow-x-auto"><h3 className="mb-2 text-xs font-semibold text-main">Recent acquisition jobs</h3><table className="narrative-table" data-testid="acquisition-jobs-table"><thead><tr><th>Started</th><th>Source / worker</th><th>Trigger</th><th>State</th><th>Ingested / rejected</th><th>Outcomes / diagnostics</th></tr></thead><tbody>{jobs.map((job) => <tr key={job.job_id} data-testid={`acquisition-job-${job.job_id}`}><td>{formatDate(job.started_at)}<span className="block text-[10px] text-muted">{job.job_id}</span></td><td>{sourceById.get(job.source_id)?.display_name ?? job.source_id}<span className="block text-[10px] text-muted">{job.worker_site_id}</span></td><td>{job.trigger_origin}</td><td><span className="narrative-chip">{job.state}</span>{job.completed_at ? <span className="block text-[10px] text-muted">finished {formatDate(job.completed_at)}</span> : null}</td><td>{job.accepted_items} accepted · {job.rejected_items} rejected</td><td>{job.item_outcomes?.length ? job.item_outcomes.map((outcome, index) => <span className="block text-[10px]" key={`${outcome.worker_item_id ?? 'item'}-${index}`}>{outcome.status}{outcome.detail ? ` · ${outcome.detail}` : ''}</span>) : null}{job.diagnostics?.map((diagnostic, index) => <span className="block text-[10px] text-amber-700" key={`${job.job_id}-diagnostic-${index}`}>{diagnostic}</span>) || '—'}</td></tr>)}</tbody></table></div> : <p className="mt-3 text-[10px] text-muted" data-testid="acquisition-jobs-empty">No NIP acquisition jobs reported yet.</p>}
     </PanelCard>
 
