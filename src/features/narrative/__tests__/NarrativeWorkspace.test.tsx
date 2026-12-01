@@ -168,6 +168,7 @@ describe('OperationalMonitor', () => {
 describe('EvidencePanel', () => {
   it('renders both native origins and opens only canonical NIP events', () => {
     const onOpenNipEvent = vi.fn()
+    const onRunScraperProfile = vi.fn()
     const page: NarrativeEvidencePage = {
       nip_next_cursor: null,
       unavailable_origins: [],
@@ -180,12 +181,15 @@ describe('EvidencePanel', () => {
         } },
       ],
     }
-    render(<EvidencePanel page={page} loading={false} error={null} onRetry={vi.fn()} onOpenNipEvent={onOpenNipEvent} />)
+    render(<EvidencePanel page={page} loading={false} error={null} onRetry={vi.fn()} onOpenNipEvent={onOpenNipEvent} onRunScraperProfile={onRunScraperProfile} />)
     expect(screen.getByText('NIP event')).toBeTruthy()
     expect(screen.getByText('Scraper item')).toBeTruthy()
     expect(screen.getByText('Scraper-only item')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /episode-1/ }))
     expect(onOpenNipEvent).toHaveBeenCalledWith(event)
+    fireEvent.click(screen.getByRole('button', { name: 'Run scraper profile' }))
+    expect(onRunScraperProfile).toHaveBeenCalledWith('site-a')
+    expect(screen.getByText(/not NIP's separate local transcription action/)).toBeTruthy()
   })
 
   it('reports unavailable origins without hiding available evidence', () => {
