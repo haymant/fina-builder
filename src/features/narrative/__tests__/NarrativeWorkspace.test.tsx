@@ -5,13 +5,13 @@ import type { NarrativeEvidencePage } from '../repository'
 import type { NipClaim, NipEvent, NipExtractionStatus, NipNarrativeGraph, NipPodcastEpisode, NipPodcastSubscription, NipProviderStatus, NipResourceStatus } from '../types'
 
 const narrativeApiMock = vi.hoisted(() => ({
-  health: vi.fn(), capabilities: vi.fn(), searchEvents: vi.fn(), listClaims: vi.fn(),
+  health: vi.fn(), capabilities: vi.fn(), searchEvents: vi.fn(), getEvent: vi.fn(), listClaims: vi.fn(),
   listPodcastSubscriptions: vi.fn(), listSources: vi.fn(), listNarrativeClusters: vi.fn(),
   signalSnapshot: vi.fn(), listEtfMappings: vi.fn(), listEditorialCandidates: vi.fn(),
   resourceStatus: vi.fn(), extractionStatus: vi.fn(), listNarrativeGraph: vi.fn(),
   providerStatus: vi.fn(), listPodcastTranscriptionJobs: vi.fn(), asrStatus: vi.fn(),
   extractClaimsFromEvent: vi.fn(),
-  findPodcastEpisodeEvent: vi.fn(),
+  findPodcastEpisodeEvent: vi.fn(), startPodcastTranscription: vi.fn(),
   listMediaArtifacts: vi.fn(), listEpisodePage: vi.fn(), rebuildNarrativeClusters: vi.fn(),
   rebuildNarrativeGraph: vi.fn(), refreshDuePodcastFeeds: vi.fn(),
 }))
@@ -49,7 +49,7 @@ describe('ClaimExplorer', () => {
     expect(screen.getByRole('heading', { name: 'Policy remains restrictive.' })).toBeTruthy()
     expect(screen.getByText('“Rates remain restrictive until inflation cools.”')).toBeTruthy()
     expect(screen.getByText('deterministic_fake')).toBeTruthy()
-    expect(screen.getByText('fixture-show')).toBeTruthy()
+    expect(screen.getByText(/fixture-show · published/)).toBeTruthy()
   })
 
   it('selects another claim from the list', () => {
@@ -58,6 +58,15 @@ describe('ClaimExplorer', () => {
     render(<ClaimExplorer claims={[claim, second]} events={[event]} onSelectClaim={onSelectClaim} />)
     fireEvent.click(screen.getByRole('button', { name: /Inflation is cooling/ }))
     expect(onSelectClaim).toHaveBeenCalledWith(second)
+  })
+
+  it('shows the canonical event ID and opens cited events that are outside the loaded page', () => {
+    const missingEventClaim = { ...claim, evidence: [{ ...claim.evidence[0], event_id: 'event-not-on-current-page' }] }
+    const onOpenEvent = vi.fn()
+    render(<ClaimExplorer claims={[missingEventClaim]} events={[]} onSelectClaim={vi.fn()} onOpenEvent={onOpenEvent} />)
+    expect(screen.getByText('Event ID: event-not-on-current-page')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Open source event' }))
+    expect(onOpenEvent).toHaveBeenCalledWith('event-not-on-current-page')
   })
 })
 

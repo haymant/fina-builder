@@ -13,6 +13,13 @@ function eventTime(event: NipEvent): string {
   return event.times.published_at ?? event.times.captured_at
 }
 
+function readableContent(value: string | null | undefined): string {
+  if (!value) return 'No retained content text.'
+  if (typeof DOMParser === 'undefined' || !/<(?:p|div|br|li|h[1-6])\b/i.test(value)) return value
+  const html = value.replace(/<br\s*\/?\s*>/gi, '<br>\n').replace(/<\/(?:p|div|li|h[1-6])\s*>/gi, '</p>\n')
+  return new DOMParser().parseFromString(html, 'text/html').body.textContent?.replace(/[ \t]+\n/g, '\n').trim() || value
+}
+
 /**
  * A real timeline (revamp §c.4): retained events + their claims, ordered
  * by published_at, with tier badges and ingested_at shown so look-ahead
@@ -73,7 +80,7 @@ export function TimelineView({
                   </button>
                   {expanded ? (
                     <div className="mt-2 space-y-2 border-t border-line pt-2">
-                      <p className="whitespace-pre-wrap text-[11px] leading-5 text-main">{event.content_text ?? 'No retained content text.'}</p>
+                      <p className="whitespace-pre-wrap text-[11px] leading-5 text-main">{readableContent(event.content_text)}</p>
                       {eventClaims.length ? eventClaims.map((claim) => (
                         <div key={claim.claim_id} className="rounded border border-line p-2" data-testid={`timeline-claim-${claim.claim_id}`}>
                           <p className="text-[11px] text-main">{claim.claim_text}</p>
