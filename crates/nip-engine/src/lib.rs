@@ -21,20 +21,18 @@ pub mod video_qa_adapter;
 use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
 use nip_domain::{
     AcquisitionBatch, AgentClaimAnnotation, AgentEntityCandidate, AgentNarrativeAnalysis,
-    AgentNarrativeGraphDraft, BacktestDelta, BacktestEvidenceRecord, BacktestMetrics,
-    BacktestVerdict, CapabilitiesResponse, ClaimEvidence, ClaimRecord, ClaimReviewStatus,
-    EditorialCandidate, EditorialReviewAudit, EmbeddingIndexManifest, EtfMapping, EventRecord,
-    EventSearchPage, EventSearchQuery, ExtractionStatus, ExtractionTier, FeatureCapabilities,
+    AgentNarrativeGraphDraft, BacktestEvidenceRecord, CapabilitiesResponse, ClaimEvidence,
+    ClaimRecord, EditorialCandidate, EditorialReviewAudit, EmbeddingIndexManifest, EtfMapping,
+    EventRecord, EventSearchPage, EventSearchQuery, ExtractionStatus, FeatureCapabilities,
     HealthResponse, LocalEventImport, NarrativeCluster, NarrativeGraph, NarrativeGraphEdge,
     NarrativeGraphNode, NarrativeSignal, NarrativeSignalSnapshot, NarrativeSource, PodcastEpisode,
     PodcastEpisodePage, PodcastEpisodeState, PodcastRefreshReport, PodcastSubscription,
     PodcastSubscriptionState, PodcastTranscript, ProviderConsent, ProviderStatus, Readiness,
     ResourceStatus, SemanticSearchResult, SourceId, SourceKind, SourceState, SourceUpdate,
-    ThesisBasis, ThesisDirection, ThesisRecord, ThesisStatus, TranscriptBeat,
-    TranscriptEvidenceRef, TranscriptRecord, VideoAsset, VideoAssetLineage, VideoAudioCue,
-    VideoEpisode, VideoEvidenceRef, VideoExportManifest, VideoJob, VideoNarrative, VideoProject,
-    VideoQaReport, VideoScene, VideoShot, VideoStoryboard, VideoTimeline, VideoVisualSpec,
-    VideoWorkflow, API_VERSION, DOMAIN_SCHEMA_VERSION, SERVICE_NAME,
+    ThesisRecord, TranscriptRecord, VideoAsset, VideoAssetLineage, VideoAudioCue, VideoEpisode,
+    VideoEvidenceRef, VideoExportManifest, VideoJob, VideoNarrative, VideoProject, VideoQaReport,
+    VideoScene, VideoShot, VideoStoryboard, VideoTimeline, VideoVisualSpec, VideoWorkflow,
+    API_VERSION, DOMAIN_SCHEMA_VERSION, SERVICE_NAME,
 };
 use nip_store::{
     AcquisitionBinding, AcquisitionDerivationResult, AcquisitionIngestResult,
@@ -3292,7 +3290,9 @@ mod tests {
     use crate::semantic::DeterministicEmbeddingProvider;
     use nip_domain::{
         AcquisitionAvailability, AcquisitionContentKind, AcquisitionItem, AcquisitionProducer,
-        AcquisitionTranscript,
+        AcquisitionTranscript, BacktestDelta, BacktestMetrics, BacktestVerdict, ClaimReviewStatus,
+        ExtractionTier, ThesisBasis, ThesisDirection, ThesisStatus, TranscriptBeat,
+        TranscriptEvidenceRef,
     };
     use serde_json::{json, Value};
     use std::collections::BTreeMap;

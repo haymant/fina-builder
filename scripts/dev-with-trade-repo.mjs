@@ -88,15 +88,47 @@ async function waitForRepository(server, serverUrl) {
   const deadline = Date.now() + 30_000
   while (Date.now() < deadline) {
     if (stopping || server.exitCode !== null) throw new Error('Trade repository exited before becoming ready.')
+    let response
     try {
-      const response = await fetch(serverUrl, { signal: AbortSignal.timeout(750) })
-      if (response.ok) return
+      response = await fetch(serverUrl, { signal: AbortSignal.timeout(750) })
     } catch {
       // The MCP process may need a moment to initialize SQLite and bind its port.
+    }
+    if (response?.ok) {
+      const health = await response.json().catch(() => null)
+      if (health?.ok === true && health?.service === 'trade-repo') return
+      throw new Error(`Port health response did not identify trade-repo (received ${JSON.stringify(health)}).`)
     }
     await new Promise((done) => setTimeout(done, 250))
   }
   throw new Error(`Trade repository did not become healthy at ${serverUrl} within 30 seconds.`)
+}
+
+async function portIsListening(port) {
+  return new Promise((resolvePromise) => {
+    const socket = createConnection({ host: '127.0.0.1', port })
+    socket.setTimeout(500)
+    socket.once('connect', () => { socket.destroy(); resolvePromise(true) })
+    socket.once('error', () => resolvePromise(false))
+    socket.once('timeout', () => { socket.destroy(); resolvePromise(false) })
+  })
+}
+
+async function inspectExistingRepository(port, serverUrl) {
+  if (!(await portIsListening(port))) return { status: 'free' }
+  try {
+    const response = await fetch(serverUrl, { signal: AbortSignal.timeout(750) })
+    const health = await response.json().catch(() => null)
+    if (response.ok && health?.ok === true && health?.service === 'trade-repo') {
+      return { status: 'compatible' }
+    }
+    return {
+      status: 'occupied',
+      detail: `HTTP ${response.status}; response was ${JSON.stringify(health)}`,
+    }
+  } catch (error) {
+    return { status: 'occupied', detail: error.message }
+  }
 }
 
 async function main() {
@@ -107,10 +139,22 @@ async function main() {
   if (loaded.length > 0) console.log(`[dev] Loaded local environment from ${loaded.join(', ')}.`)
 
   const node = process.execPath
-  const serverUrl = `http://127.0.0.1:${process.env.TRADE_REPO_HTTP_PORT ?? 8792}/health`
-  const repository = spawnChild('trade-repo MCP', node, ['scripts/trade-repo-mcp-http.mjs', '--seed'])
-  await waitForRepository(repository, serverUrl)
-  console.log(`[dev] trade-repo MCP ready at ${serverUrl.replace('/health', '/mcp')}`)
+  const repositoryPort = Number(process.env.TRADE_REPO_HTTP_PORT ?? 8792)
+  const serverUrl = `http://127.0.0.1:${repositoryPort}/health`
+  const existingRepository = await inspectExistingRepository(repositoryPort, serverUrl)
+  if (existingRepository.status === 'compatible') {
+    console.log(`[dev] Reusing compatible trade-repo MCP at ${serverUrl.replace('/health', '/mcp')}`)
+  } else if (existingRepository.status === 'occupied') {
+    throw new Error(
+      `Port ${repositoryPort} is occupied by an unverified service (${existingRepository.detail}). ` +
+      `No process was stopped. Inspect it with: lsof -nP -iTCP:${repositoryPort} -sTCP:LISTEN; ` +
+      'stop or reconfigure the incompatible listener, then rerun desktop.',
+    )
+  } else {
+    const repository = spawnChild('trade-repo MCP', node, ['scripts/trade-repo-mcp-http.mjs', '--seed'])
+    await waitForRepository(repository, serverUrl)
+    console.log(`[dev] trade-repo MCP ready at ${serverUrl.replace('/health', '/mcp')}`)
+  }
 
   // Revamp F1: fina-scraper sidecar (Streamable HTTP on 127.0.0.1:8798),
   // started alongside the trade-repo sidecar. Optional: the launcher

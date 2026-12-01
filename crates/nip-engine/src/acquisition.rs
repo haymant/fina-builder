@@ -287,7 +287,6 @@ pub struct WorkerAcquisitionProducer {
 
 #[derive(Debug)]
 enum WorkerState {
-    Starting,
     Ready,
     Exited { code: Option<i32>, detail: String },
     Stopped,
@@ -606,7 +605,7 @@ impl AcquisitionSupervisor {
     /// Return lifecycle state and reap an early exit if one occurred.
     pub fn status(&self) -> AcquisitionWorkerStatus {
         let mut state = self.state.lock().expect("acquisition state lock poisoned");
-        if matches!(*state, WorkerState::Ready | WorkerState::Starting) {
+        if matches!(*state, WorkerState::Ready) {
             if let Ok(mut child) = self.child.lock() {
                 if let Some(child) = child.as_mut() {
                     if let Ok(Some(exit)) = child.try_wait() {
@@ -623,7 +622,6 @@ impl AcquisitionSupervisor {
             }
         }
         let (state_name, exit_code, detail) = match &*state {
-            WorkerState::Starting => ("starting", None, None),
             WorkerState::Ready => ("ready", None, None),
             WorkerState::Exited { code, detail } => ("exited", *code, Some(detail.clone())),
             WorkerState::Stopped => ("stopped", None, None),

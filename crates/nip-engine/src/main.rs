@@ -5259,7 +5259,7 @@ async fn main() -> ExitCode {
 async fn run() -> Result<(), String> {
     let cli = parse_cli()?;
     let mut config =
-        NipConfig::from_env().map_err(|_| "NIP configuration is invalid".to_owned())?;
+        NipConfig::from_env().map_err(|error| format!("NIP configuration is invalid: {error}"))?;
     let acquisition_inventory = nip_engine::acquisition::initialize_storage(config.lake_dir())?;
     config
         .set_acquisition_site_profiles(acquisition_inventory.sites.clone())

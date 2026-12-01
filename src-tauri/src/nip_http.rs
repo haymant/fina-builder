@@ -13,6 +13,7 @@
 
 use std::{
     collections::HashSet,
+    io::{Read, Seek, SeekFrom},
     net::{Ipv4Addr, Ipv6Addr},
     path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -22,7 +23,7 @@ use std::{
 
 use serde::Serialize;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 use crate::{
     mcp::{McpCallResult, McpTool},
@@ -813,6 +814,7 @@ pub fn start(app: &AppHandle, bridge: Option<&NipBridgeInfo>) -> Result<NipServi
     }
     let logs_dir = data_dir.join("logs");
     let engine_log = logs_dir.join("nip-engine.log");
+    let mut engine_log_offset = 0;
     let log_handle = std::fs::create_dir_all(&logs_dir).ok().and_then(|_| {
         // Keep the diagnostic file bounded; it is rotated only at startup.
         if std::fs::metadata(&engine_log)
@@ -821,6 +823,9 @@ pub fn start(app: &AppHandle, bridge: Option<&NipBridgeInfo>) -> Result<NipServi
         {
             let _ = std::fs::remove_file(&engine_log);
         }
+        engine_log_offset = std::fs::metadata(&engine_log)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
         std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -859,7 +864,7 @@ pub fn start(app: &AppHandle, bridge: Option<&NipBridgeInfo>) -> Result<NipServi
         .spawn()
         .map_err(|error| format!("could not start nip-engine ({binary}): {error}"))?;
 
-    if let Err(error) = wait_until_ready(&mut child, port) {
+    if let Err(error) = wait_until_ready(&mut child, port, Some((&engine_log, engine_log_offset))) {
         let _ = child.kill();
         let _ = child.wait();
         return Err(error);
@@ -890,7 +895,27 @@ fn health_readiness(body: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn wait_until_ready(child: &mut Child, port: u16) -> Result<(), String> {
+fn startup_log_detail(log_path: &Path, offset: u64) -> Option<String> {
+    let mut log = std::fs::File::open(log_path).ok()?;
+    log.seek(SeekFrom::Start(offset)).ok()?;
+    let mut contents = String::new();
+    log.read_to_string(&mut contents).ok()?;
+    contents.lines().rev().find_map(|line| {
+        let record = serde_json::from_str::<Value>(line).ok()?;
+        record
+            .get("detail")
+            .or_else(|| record.get("message"))
+            .and_then(Value::as_str)
+            .filter(|detail| !detail.trim().is_empty())
+            .map(str::to_owned)
+    })
+}
+
+fn wait_until_ready(
+    child: &mut Child,
+    port: u16,
+    startup_log: Option<(&Path, u64)>,
+) -> Result<(), String> {
     let config = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(2)))
@@ -903,7 +928,11 @@ fn wait_until_ready(child: &mut Child, port: u16) -> Result<(), String> {
             .try_wait()
             .map_err(|error| format!("could not inspect the NIP process: {error}"))?
         {
-            return Err(format!("nip-engine exited during startup ({status})"));
+            let summary = format!("nip-engine exited during startup ({status})");
+            return Err(startup_log
+                .and_then(|(path, offset)| startup_log_detail(path, offset))
+                .map(|detail| format!("{summary}: {detail}"))
+                .unwrap_or(summary));
         }
         if let Ok(mut response) = agent.get(&health).call() {
             if let Ok(body) = response.body_mut().read_to_string() {
@@ -952,6 +981,31 @@ mod tests {
             assert!(validate_local_model_settings("http://127.0.0.1", model).is_err());
         }
         assert!(validate_local_model_settings("http://127.0.0.1", &"x".repeat(256)).is_ok());
+    }
+
+    #[test]
+    fn startup_diagnostic_reads_only_new_log_records_and_prefers_detail() {
+        use std::io::Write;
+
+        let log_path =
+            std::env::temp_dir().join(format!("nip-startup-log-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&log_path, "{\"message\":\"stale startup error\"}\n").unwrap();
+        let offset = std::fs::metadata(&log_path).unwrap().len();
+        let mut log = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log_path)
+            .unwrap();
+        writeln!(
+            log,
+            "{{\"message\":\"summary\",\"detail\":\"NIP_LAKE_DIR must not resolve to TAC_LAKE_DIR\"}}"
+        )
+        .unwrap();
+
+        assert_eq!(
+            startup_log_detail(&log_path, offset).as_deref(),
+            Some("NIP_LAKE_DIR must not resolve to TAC_LAKE_DIR")
+        );
+        std::fs::remove_file(log_path).unwrap();
     }
 
     #[test]
@@ -1118,7 +1172,7 @@ mod tests {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let result = wait_until_ready(&mut child, port).and_then(|()| {
+        let result = wait_until_ready(&mut child, port, None).and_then(|()| {
             let client = NipHttpClient::new(format!("http://127.0.0.1:{port}/mcp"));
             let listing = client.list_tools()?;
             assert!(
@@ -1141,7 +1195,7 @@ mod tests {
                     .as_ref()
                     .and_then(|value| value.get("schema_version"))
                     .and_then(Value::as_u64),
-                Some(18)
+                Some(23)
             );
             Ok(())
         });
