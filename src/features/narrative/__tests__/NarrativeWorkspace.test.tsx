@@ -187,9 +187,9 @@ describe('EvidencePanel', () => {
     expect(screen.getByText('Scraper-only item')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /episode-1/ }))
     expect(onOpenNipEvent).toHaveBeenCalledWith(event)
-    fireEvent.click(screen.getByRole('button', { name: 'Run scraper profile' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Run site-a profile' }))
     expect(onRunScraperProfile).toHaveBeenCalledWith('site-a')
-    expect(screen.getByText(/not NIP's separate local transcription action/)).toBeTruthy()
+    expect(screen.getByText(/once per site, not per episode/)).toBeTruthy()
   })
 
   it('explains that same-site evidence rows share one running profile state', () => {
@@ -207,8 +207,9 @@ describe('EvidencePanel', () => {
       ],
     }
     render(<EvidencePanel page={page} loading={false} error={null} onRetry={vi.fn()} onOpenNipEvent={vi.fn()} onRunScraperProfile={vi.fn()} busySiteId="site-a" />)
-    expect(screen.getAllByRole('button', { name: 'Running profile…' })).toHaveLength(2)
-    expect(screen.getByTestId('scraper-profile-running-scope').textContent).toContain('not a separate scrape per event')
+    expect(screen.getAllByRole('button', { name: 'Running site-a profile…' })).toHaveLength(1)
+    expect(screen.getByTestId('scraper-profile-actions').querySelectorAll('button')).toHaveLength(1)
+    expect(screen.getByTestId('scraper-profile-running-scope').textContent).toContain('single profile control')
   })
 
   it('reports unavailable origins without hiding available evidence', () => {
