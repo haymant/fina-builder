@@ -71,8 +71,13 @@ struct McpProcess {
 }
 
 impl McpProcess {
-    fn spawn(binary: &str, env: &[(String, String)]) -> Result<Self, String> {
+    fn spawn_with_args(
+        binary: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> Result<Self, String> {
         let mut child = Command::new(binary)
+            .args(args)
             .envs(env.iter().map(|(key, value)| (key.clone(), value.clone())))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -265,6 +270,19 @@ impl McpRuntime {
     where
         F: FnOnce(&mut McpProcess) -> Result<R, String>,
     {
+        self.with_process_args(server, binary, &[], run)
+    }
+
+    fn with_process_args<F, R>(
+        &self,
+        server: &str,
+        binary: &str,
+        args: &[String],
+        run: F,
+    ) -> Result<R, String>
+    where
+        F: FnOnce(&mut McpProcess) -> Result<R, String>,
+    {
         let mut guard = self
             .processes
             .lock()
@@ -272,7 +290,7 @@ impl McpRuntime {
         if !guard.contains_key(server) {
             guard.insert(
                 server.to_string(),
-                McpProcess::spawn(binary, &self.child_env(server))?,
+                McpProcess::spawn_with_args(binary, args, &self.child_env(server))?,
             );
         }
         let process = guard.get_mut(server).ok_or("MCP process is unavailable")?;
@@ -285,7 +303,16 @@ impl McpRuntime {
         server: &str,
         binary: &str,
     ) -> Result<(String, String, Vec<McpTool>), String> {
-        self.with_process(server, binary, |process| {
+        self.list_tools_with_args(server, binary, &[])
+    }
+
+    pub fn list_tools_with_args(
+        &self,
+        server: &str,
+        binary: &str,
+        args: &[String],
+    ) -> Result<(String, String, Vec<McpTool>), String> {
+        self.with_process_args(server, binary, args, |process| {
             let result = process.request("tools/list", json!({}), INIT_TIMEOUT)?;
             let tools = result
                 .get("tools")
@@ -329,7 +356,18 @@ impl McpRuntime {
         name: &str,
         arguments: Value,
     ) -> Result<McpCallResult, String> {
-        self.with_process(server, binary, |process| {
+        self.call_tool_with_args(server, binary, &[], name, arguments)
+    }
+
+    pub fn call_tool_with_args(
+        &self,
+        server: &str,
+        binary: &str,
+        args: &[String],
+        name: &str,
+        arguments: Value,
+    ) -> Result<McpCallResult, String> {
+        self.with_process_args(server, binary, args, |process| {
             let result = process.request(
                 "tools/call",
                 json!({ "name": name, "arguments": arguments }),

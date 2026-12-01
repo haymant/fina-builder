@@ -13,7 +13,11 @@ const narrativeApiMock = vi.hoisted(() => ({
 const scraperApiMock = vi.hoisted(() => ({
   scrapeTrigger: vi.fn(async () => ({})),
   scrapeSchedule: vi.fn(async () => ({})),
-  scrapeSiteProfile: vi.fn(async () => ({ status: 'ok', sha256: 'revision-1', profile: { site_id: 'fina-site-a', name: 'TTU scraper podcast', kind: 'podcast' as const, enabled: true, poll_interval_min: 15, politeness_delay_ms: 1500, transcript_selector: '#player-transcript', asr_enabled: true, asr_model: 'base.en', asr_language: 'en', asr_initial_prompt: 'trends', strategy_order: ['rss', 'transcript'], drop_selectors: [] } })),
+  scrapeSiteProfile: vi.fn(async () => ({ status: 'ok', sha256: 'revision-1', profile: { id: 'fina-site-a', name: 'TTU scraper podcast', kind: 'podcast', base_url: 'https://example.com/', enabled: true, discovery: { rss: 'https://example.com/feed.xml', poll_interval_min: 15 }, politeness: { delay_ms: 1500, max_concurrency: 2, respect_robots_txt: true }, extraction: { strategy_order: ['rss', 'transcript'], transcript_selector: '#player-transcript', drop_selectors: [] }, asr: { enabled: true, model: 'base.en', language: 'en', initial_prompt: 'trends' } } })),
+  validateSiteProfile: vi.fn(async () => ({ status: 'valid' })),
+  saveSiteProfile: vi.fn(async () => ({ status: 'updated', sha256: 'revision-2', site_id: 'fina-site-a', backup: 'profile.yaml.backup' })),
+  createSiteProfile: vi.fn(async () => ({ status: 'created', sha256: 'revision-new', site_id: 'new-site' })),
+  archiveSiteProfile: vi.fn(async () => ({ status: 'archived', site_id: 'fina-site-a' })),
   updateScrapeSiteProfile: vi.fn(async () => ({ status: 'updated', sha256: 'revision-2', site_id: 'fina-site-a', backup: 'profile.yaml.backup' })),
 }))
 vi.mock('../api', () => ({ narrativeApi: narrativeApiMock }))
@@ -163,19 +167,34 @@ describe('SourcesView (NIP authority)', () => {
     expect(screen.getByTestId('scraper-inventory-row-alpaca-news').textContent).toContain('seeded')
     expect(screen.getByTestId('scraper-inventory-row-alpaca-news').textContent).toContain('recorded')
     expect(screen.getByTestId('scraper-inventory-row-alpaca-news').textContent).toContain('not required')
-    expect(screen.getByText(/typed editor for polling, politeness, transcript selection and ASR settings/i)).toBeTruthy()
+    expect(screen.getByText(/complete strict SiteConfig editor/i)).toBeTruthy()
     expect(screen.getByTestId('worker-profile-eligibility').textContent).toContain('1 of 3 YAML profiles')
   })
 
-  it('loads and saves typed podcast profile settings separately from NIP source CRUD', async () => {
+  it('loads and saves the complete profile JSON for a podcast separately from NIP source CRUD', async () => {
     await renderView()
-    fireEvent.click(screen.getByRole('button', { name: 'Edit settings' }))
+    fireEvent.click(screen.getByTestId('scraper-inventory-row-fina-site-a').querySelector('button')!)
     expect(await screen.findByRole('dialog', { name: 'Edit scraper profile fina-site-a' })).toBeTruthy()
     expect(scraperApiMock.scrapeSiteProfile).toHaveBeenCalledWith('fina-site-a')
-    expect((screen.getByLabelText('Transcript CSS selector') as HTMLInputElement).value).toBe('#player-transcript')
+    expect((screen.getByTestId('scraper-profile-json') as HTMLTextAreaElement).value).toContain('"transcript_selector": "#player-transcript"')
     fireEvent.click(screen.getByRole('button', { name: 'Validate and save' }))
-    await waitFor(() => expect(scraperApiMock.updateScrapeSiteProfile).toHaveBeenCalledWith(expect.objectContaining({ siteId: 'fina-site-a', expectedSha256: 'revision-1', transcriptSelector: '#player-transcript', asrEnabled: true })))
-    expect(await screen.findByText(/Saved and validated fina-site-a/)).toBeTruthy()
+    await waitFor(() => expect(scraperApiMock.validateSiteProfile).toHaveBeenCalledWith(expect.stringContaining('"kind": "podcast"')))
+    expect(scraperApiMock.saveSiteProfile).toHaveBeenCalledWith(expect.objectContaining({ siteId: 'fina-site-a', expectedSha256: 'revision-1', profileJson: expect.stringContaining('"transcript_selector": "#player-transcript"') }))
+    expect(await screen.findByText(/Saved and validated the complete fina-site-a profile/)).toBeTruthy()
+  })
+
+  it('offers create and archive operations for every site kind', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await renderView()
+    fireEvent.click(screen.getByTestId('scraper-profile-create'))
+    expect(screen.getByTestId('scraper-profile-json')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Validate and create' }))
+    await waitFor(() => expect(scraperApiMock.createSiteProfile).toHaveBeenCalled())
+
+    fireEvent.click(screen.getByTestId('scraper-inventory-row-fina-site-a').querySelector('button')!)
+    await screen.findByRole('dialog', { name: 'Edit scraper profile fina-site-a' })
+    fireEvent.click(screen.getByRole('button', { name: 'Archive profile' }))
+    await waitFor(() => expect(scraperApiMock.archiveSiteProfile).toHaveBeenCalledWith({ siteId: 'fina-site-a', expectedSha256: 'revision-1', confirm: true }))
   })
 
   it('lists disabled inventory without implying it is a source or probeable', async () => {

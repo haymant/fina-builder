@@ -1,6 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import { createHttpMcpTransport, unwrapToolResult } from './rigaTransport'
-import { toSnakeKeys } from './keyCase'
+import { finaApi, getFinaTransport, setFinaTransport, type FinaTransport } from './finaTransport'
 
 export interface NipTransport {
   callTool<T>(name: string, args?: unknown): Promise<T>
@@ -14,37 +13,21 @@ export function nipBaseUrl(): string {
   return (import.meta.env.VITE_NIP_MCP_URL as string | undefined) ?? '/nip'
 }
 
-const tauriNipTransport: NipTransport = {
-  async callTool<T>(name: string, args?: unknown) {
-    const result = await invoke<Record<string, unknown>>('nip_mcp_call_tool', {
-      name,
-      arguments: toSnakeKeys(args ?? {}),
-    })
-    return unwrapToolResult(result, name) as T
-  },
-}
-
-function httpNipTransport(): NipTransport {
-  const client = createHttpMcpTransport(nipBaseUrl())
-  return {
-    async callTool<T>(name: string, args?: unknown) {
-      return client.callTool<T>(name, args)
-    },
-  }
-}
-
 let active: NipTransport | null = null
 let mode: 'tauri' | 'http' = 'http'
+
+function sharedNipTransport(): NipTransport {
+  return { callTool: <T>(name: string, args?: unknown) => finaApi.callTool<T>('nip', name, args) }
+}
 
 export function getNipTransport(): NipTransport {
   if (!active) {
     if (inTauri()) {
-      active = tauriNipTransport
       mode = 'tauri'
     } else {
-      active = httpNipTransport()
       mode = 'http'
     }
+    active = sharedNipTransport()
   }
   return active
 }
@@ -56,6 +39,14 @@ export function nipTransportMode(): 'tauri' | 'http' {
 
 export function setNipTransport(transport: NipTransport | null): void {
   active = transport
+  if (transport) {
+    const shared: FinaTransport = {
+      callTool: (domain, name, args) => domain === 'nip' ? transport.callTool(name, args) : getFinaTransport().callTool(domain, name, args),
+    }
+    setFinaTransport(shared)
+  } else {
+    setFinaTransport(null)
+  }
 }
 
 /** Base for cached media playback: `<nip>/media` in both transports. */

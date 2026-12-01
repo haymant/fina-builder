@@ -83,6 +83,26 @@ export interface ScraperPodcastProfileResponse {
   backup?: string
 }
 
+/** Complete worker-owned SiteConfig; unknown profile fields remain representable for forward compatibility. */
+export interface ScraperSiteProfile {
+  id: string
+  name: string
+  kind: 'rss' | 'html' | 'podcast' | 'api' | 'bars' | string
+  base_url: string
+  enabled: boolean
+  [key: string]: unknown
+}
+
+export interface ScraperSiteProfileResponse {
+  status: string
+  sha256?: string
+  schema_version?: number
+  profile?: ScraperSiteProfile
+  site_id?: string
+  backup?: string
+  archive?: string
+}
+
 export interface ScraperStatus {
   last_run: Record<string, unknown> | null
   lake: {

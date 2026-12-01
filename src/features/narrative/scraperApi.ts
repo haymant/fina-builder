@@ -8,6 +8,7 @@ import type {
   ScraperItemsResponse,
   ScraperPodcastProfileResponse,
   ScraperScheduleRecord,
+  ScraperSiteProfileResponse,
   ScraperStatus,
   ScraperTranscriptListItem,
   SentimentTrend,
@@ -36,9 +37,21 @@ export const scraperApi = {
   /** S3: latest run + lake counts + schedules (each with last/next run) + today's budgets. */
   scrapeStatus: (runId?: string) =>
     call<ScraperStatus>('scrape_status', runId ? { run_id: runId } : {}),
-  /** Read a typed podcast profile without exposing arbitrary YAML editing. */
+  /** Read the complete versioned SiteConfig JSON document. */
   scrapeSiteProfile: (siteId: string) =>
-    call<ScraperPodcastProfileResponse>('scrape_site_profile', { site_id: siteId }),
+    call<ScraperSiteProfileResponse>('get_site_profile', { site_id: siteId }),
+  /** Validate a complete SiteConfig without writing it. */
+  validateSiteProfile: (profileJson: string) =>
+    call<{ status: string; schema_version?: number; site_id?: string; error?: string }>('validate_site_profile', { profile_json: profileJson }),
+  /** Save a complete profile under optimistic concurrency with a recoverable YAML backup. */
+  saveSiteProfile: (args: { siteId: string; expectedSha256: string; profileJson: string }) =>
+    call<ScraperSiteProfileResponse>('save_site_profile', { site_id: args.siteId, expected_sha256: args.expectedSha256, profile_json: args.profileJson }),
+  /** Create a validated complete profile. */
+  createSiteProfile: (profileJson: string) =>
+    call<ScraperSiteProfileResponse>('create_site_profile', { profile_json: profileJson }),
+  /** Reversibly archive a profile using its current revision. */
+  archiveSiteProfile: (args: { siteId: string; expectedSha256: string; confirm: boolean }) =>
+    call<ScraperSiteProfileResponse>('archive_site_profile', { site_id: args.siteId, expected_sha256: args.expectedSha256, confirm: args.confirm }),
   /** Update only supported profile fields, guarded by the previously read revision hash. */
   updateScrapeSiteProfile: (args: { siteId: string; expectedSha256: string; pollIntervalMin: number; politenessDelayMs: number; transcriptSelector: string; asrEnabled: boolean; asrModel: string; asrLanguage: string; asrInitialPrompt: string }) =>
     call<ScraperPodcastProfileResponse>('scrape_site_profile', {

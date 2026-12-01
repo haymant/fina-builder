@@ -960,6 +960,108 @@ pub async fn nip_mcp_call_tool(
         .map_err(|e| format!("MCP worker failed: {e}"))?
 }
 
+/// Unified renderer-facing tool catalog. Domain prefixes prevent collisions;
+/// the underlying domain services and stores remain independently owned.
+#[tauri::command]
+pub async fn fina_mcp_list_tools(
+    app: AppHandle,
+    state: State<'_, McpState>,
+    nip: State<'_, NipServiceState>,
+) -> Result<Value, String> {
+    let nip_state = nip.inner().clone();
+    let nip_tools = tauri::async_runtime::spawn_blocking(move || nip_state.list_tools())
+        .await
+        .map_err(|e| format!("NIP MCP worker failed: {e}"))??;
+    let binary = resolve_fina_scraper_binary(&app)?;
+    let scraper_args = vec![
+        "mcp".to_string(),
+        "--transport".to_string(),
+        "stdio".to_string(),
+    ];
+    let runtime = state.runtime.clone();
+    let (_, scraper_version, scraper_tools) = tauri::async_runtime::spawn_blocking(move || {
+        runtime.list_tools_with_args("fina-scraper-unified", &binary, &scraper_args)
+    })
+    .await
+    .map_err(|e| format!("Scraper MCP worker failed: {e}"))??;
+    let mut tools = Vec::with_capacity(nip_tools.tools.len() + scraper_tools.len());
+    tools.extend(nip_tools.tools.into_iter().map(|mut tool| {
+        tool.name = format!("nip__{}", tool.name);
+        tool
+    }));
+    tools.extend(scraper_tools.into_iter().map(|mut tool| {
+        tool.name = format!("scraper__{}", tool.name);
+        tool
+    }));
+    tools.sort_by(|left, right| left.name.cmp(&right.name));
+    let duplicate = tools.windows(2).find(|pair| pair[0].name == pair[1].name);
+    if let Some(pair) = duplicate {
+        return Err(format!("Unified MCP tool name collision: {}", pair[0].name));
+    }
+    Ok(json!({
+        "server": "fina-scraper-host",
+        "version": env!("CARGO_PKG_VERSION"),
+        "domains": { "nip": nip_tools.version, "scraper": scraper_version },
+        "tools": tools,
+    }))
+}
+
+/// Call one tool in the unified renderer-facing catalog. Compatibility clients
+/// may continue to use nip_mcp_call_tool until the API migration completes.
+#[tauri::command]
+pub async fn fina_mcp_call_tool(
+    app: AppHandle,
+    state: State<'_, McpState>,
+    nip: State<'_, NipServiceState>,
+    name: String,
+    arguments: Option<Value>,
+) -> Result<crate::mcp::McpCallResult, String> {
+    let arguments = arguments.unwrap_or_else(|| json!({}));
+    let (domain, tool_name) = name
+        .split_once("__")
+        .ok_or_else(|| "Unified tool name must use the nip__ or scraper__ namespace".to_owned())?;
+    let tool_name = tool_name.to_owned();
+    match domain {
+        "nip" => {
+            let state = nip.inner().clone();
+            tauri::async_runtime::spawn_blocking(move || state.call_tool(&tool_name, arguments))
+                .await
+                .map_err(|e| format!("NIP MCP worker failed: {e}"))?
+        }
+        "scraper" => {
+            let binary = resolve_fina_scraper_binary(&app)?;
+            let runtime = state.runtime.clone();
+            let args = vec![
+                "mcp".to_string(),
+                "--transport".to_string(),
+                "stdio".to_string(),
+            ];
+            tauri::async_runtime::spawn_blocking(move || {
+                runtime.call_tool_with_args(
+                    "fina-scraper-unified",
+                    &binary,
+                    &args,
+                    &tool_name,
+                    arguments,
+                )
+            })
+            .await
+            .map_err(|e| format!("Scraper MCP worker failed: {e}"))?
+        }
+        _ => Err(format!("Unknown unified MCP namespace: {domain}")),
+    }
+}
+
+#[tauri::command]
+pub fn fina_mcp_reset(
+    state: State<'_, McpState>,
+    nip: State<'_, NipServiceState>,
+) -> Result<(), String> {
+    state.runtime.try_reset("fina-scraper-unified");
+    nip.reset();
+    Ok(())
+}
+
 #[tauri::command]
 pub fn nip_mcp_reset(state: State<'_, NipServiceState>) -> Result<(), String> {
     state.reset();

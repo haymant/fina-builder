@@ -1,4 +1,4 @@
-import { createHttpMcpTransport } from './rigaTransport'
+import { finaApi, getFinaTransport, setFinaTransport, type FinaTransport } from './finaTransport'
 
 /**
  * Transport for the fina-scraper MCP sidecar (revamp F1/F3).
@@ -9,11 +9,9 @@ import { createHttpMcpTransport } from './rigaTransport'
  * which keeps the request same-origin — the webview cannot call the sidecar
  * directly (no CORS / private-network headers), exactly as with `/nip`.
  *
- * There is no Tauri `fina_scraper_mcp_call_tool` invoke yet, so this
- * transport is HTTP in both modes; a desktop build needs either the same
- * proxy or a future invoke (F1 follow-up). Every call is best-effort from
- * the UI's point of view: callers treat a failed call as "sidecar
- * unavailable" and render the NIP-side data they already have.
+ * Calls share the unified finaApi transport. Native Tauri calls are namespaced
+ * through fina_mcp_call_tool; web development retains the scraper HTTP proxy
+ * until the product-facing combined Streamable HTTP host is available.
  */
 export interface ScraperTransport {
   callTool<T>(name: string, args?: unknown): Promise<T>
@@ -23,23 +21,26 @@ export function scraperBaseUrl(): string {
   return (import.meta.env.VITE_FINA_SCRAPER_MCP_URL as string | undefined) ?? '/fina-scraper'
 }
 
-function httpScraperTransport(): ScraperTransport {
-  const client = createHttpMcpTransport(scraperBaseUrl())
-  return {
-    async callTool<T>(name: string, args?: unknown) {
-      return client.callTool<T>(name, args)
-    },
-  }
-}
-
 let active: ScraperTransport | null = null
 
+function sharedScraperTransport(): ScraperTransport {
+  return { callTool: <T>(name: string, args?: unknown) => finaApi.callTool<T>('scraper', name, args) }
+}
+
 export function getScraperTransport(): ScraperTransport {
-  if (!active) active = httpScraperTransport()
+  if (!active) active = sharedScraperTransport()
   return active
 }
 
 /** Test seam, mirroring `setNipTransport`. */
 export function setScraperTransport(transport: ScraperTransport | null): void {
   active = transport
+  if (transport) {
+    const shared: FinaTransport = {
+      callTool: (domain, name, args) => domain === 'scraper' ? transport.callTool(name, args) : getFinaTransport().callTool(domain, name, args),
+    }
+    setFinaTransport(shared)
+  } else {
+    setFinaTransport(null)
+  }
 }
