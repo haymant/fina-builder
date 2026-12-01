@@ -49,7 +49,8 @@ const MIGRATION_20: &str = include_str!("../migrations/0020_f7_5_thesis_backtest
 const MIGRATION_21: &str = include_str!("../migrations/0021_acquisition_bindings.sql");
 const MIGRATION_22: &str = include_str!("../migrations/0022_single_item_acquisition.sql");
 const MIGRATION_23: &str = include_str!("../migrations/0023_nip_phase5.sql");
-const LATEST_SCHEMA_VERSION: u32 = 23;
+const MIGRATION_24: &str = include_str!("../migrations/0024_source_registry_overlay.sql");
+const LATEST_SCHEMA_VERSION: u32 = 24;
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -633,13 +634,13 @@ impl Store {
     /// returned when explicitly requested.
     pub fn sources(&self, include_removed: bool) -> Result<Vec<NarrativeSource>, StoreError> {
         let mut statement = self.connection.prepare(
-            "SELECT s.source_id, s.source_kind, s.display_name, s.locator, s.rights_status,
-                    s.rights_statement, s.topics_json, s.state, s.poll_interval_minutes,
-                    s.per_scan_limit, s.notes, s.created_at, s.updated_at,
+            "SELECT s.source_id, s.source_kind, COALESCE(o.display_name, s.display_name), COALESCE(o.locator, s.locator), s.rights_status,
+                    COALESCE(o.rights_statement, s.rights_statement), COALESCE(o.topics_json, s.topics_json), COALESCE(o.state, s.state), COALESCE(o.poll_interval_minutes, s.poll_interval_minutes),
+                    COALESCE(o.per_scan_limit, s.per_scan_limit), COALESCE(o.notes, s.notes), s.created_at, COALESCE(o.updated_at, s.updated_at),
                     (SELECT COUNT(*) FROM nip_events e WHERE e.source_id = s.source_id),
                     (SELECT COUNT(*) FROM nip_podcast_episodes p WHERE p.source_id = s.source_id)
-             FROM nip_sources s
-             WHERE (? OR s.state <> 'removed')
+             FROM nip_sources s LEFT JOIN nip_source_registry_overlay o ON o.source_id = s.source_id
+             WHERE (? OR COALESCE(o.state, s.state) <> 'removed')
              ORDER BY s.display_name, s.source_id",
         )?;
         let rows = statement.query_map(params![include_removed], raw_source_from_row)?;
@@ -650,12 +651,12 @@ impl Store {
         let raw = self
             .connection
             .query_row(
-                "SELECT s.source_id, s.source_kind, s.display_name, s.locator, s.rights_status,
-                        s.rights_statement, s.topics_json, s.state, s.poll_interval_minutes,
-                        s.per_scan_limit, s.notes, s.created_at, s.updated_at,
+                "SELECT s.source_id, s.source_kind, COALESCE(o.display_name, s.display_name), COALESCE(o.locator, s.locator), s.rights_status,
+                        COALESCE(o.rights_statement, s.rights_statement), COALESCE(o.topics_json, s.topics_json), COALESCE(o.state, s.state), COALESCE(o.poll_interval_minutes, s.poll_interval_minutes),
+                        COALESCE(o.per_scan_limit, s.per_scan_limit), COALESCE(o.notes, s.notes), s.created_at, COALESCE(o.updated_at, s.updated_at),
                         (SELECT COUNT(*) FROM nip_events e WHERE e.source_id = s.source_id),
                         (SELECT COUNT(*) FROM nip_podcast_episodes p WHERE p.source_id = s.source_id)
-                 FROM nip_sources s WHERE s.source_id = ?",
+                 FROM nip_sources s LEFT JOIN nip_source_registry_overlay o ON o.source_id = s.source_id WHERE s.source_id = ?",
                 params![source_id.as_str()],
                 raw_source_from_row,
             )
@@ -712,9 +713,11 @@ impl Store {
         let authorized: bool = transaction.query_row(
             "SELECT EXISTS(
                 SELECT 1 FROM nip_sources s
+                LEFT JOIN nip_source_registry_overlay o ON o.source_id = s.source_id
                 WHERE s.source_id = ? AND s.source_type = 'podcast'
                   AND s.source_kind = 'podcast' AND s.rights_status = 'approved'
-                  AND s.state = 'active' AND s.locator = ?
+                  AND COALESCE(o.state, s.state) = 'active'
+                  AND COALESCE(o.locator, s.locator) = ?
             )",
             params![source_id, expected_source_locator],
             |row| row.get(0),
@@ -806,34 +809,47 @@ impl Store {
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?;
-        let changed = self.connection.execute(
-            "UPDATE nip_sources
-             SET display_name = COALESCE(?, display_name),
-                 locator = COALESCE(?, locator),
-                 rights_statement = COALESCE(?, rights_statement),
-                 topics_json = COALESCE(?, topics_json),
-                 poll_interval_minutes = COALESCE(?, poll_interval_minutes),
-                 per_scan_limit = COALESCE(?, per_scan_limit),
-                 notes = COALESCE(?, notes),
-                 updated_at = ?
-             WHERE source_id = ? AND state <> 'removed'",
-            params![
-                update.display_name,
-                update.locator,
-                update.rights_statement,
-                topics,
-                update
-                    .poll_interval_minutes
-                    .map(|minutes| minutes.min(i32::MAX as u32) as i32),
-                update
-                    .per_scan_limit
-                    .map(|limit| limit.min(i32::MAX as u32) as i32),
-                update.notes,
-                now,
-                source_id.as_str(),
-            ],
+        let exists: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM nip_sources s LEFT JOIN nip_source_registry_overlay o ON o.source_id = s.source_id WHERE s.source_id = ? AND COALESCE(o.state, s.state) <> 'removed')",
+            params![source_id.as_str()], |row| row.get(0),
         )?;
-        Ok(changed == 1)
+        if !exists {
+            return Ok(false);
+        }
+        let changed = update.display_name.is_some()
+            || update.locator.is_some()
+            || update.rights_statement.is_some()
+            || update.topics.is_some()
+            || update.poll_interval_minutes.is_some()
+            || update.per_scan_limit.is_some()
+            || update.notes.is_some();
+        if !changed {
+            return Ok(true);
+        }
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "INSERT INTO nip_source_registry_overlay (source_id, display_name, locator, rights_statement, topics_json, poll_interval_minutes, per_scan_limit, notes, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (source_id) DO UPDATE SET
+               display_name = COALESCE(excluded.display_name, nip_source_registry_overlay.display_name),
+               locator = COALESCE(excluded.locator, nip_source_registry_overlay.locator),
+               rights_statement = COALESCE(excluded.rights_statement, nip_source_registry_overlay.rights_statement),
+               topics_json = COALESCE(excluded.topics_json, nip_source_registry_overlay.topics_json),
+               poll_interval_minutes = COALESCE(excluded.poll_interval_minutes, nip_source_registry_overlay.poll_interval_minutes),
+               per_scan_limit = COALESCE(excluded.per_scan_limit, nip_source_registry_overlay.per_scan_limit),
+               notes = COALESCE(excluded.notes, nip_source_registry_overlay.notes), updated_at = excluded.updated_at",
+            params![source_id.as_str(), update.display_name, update.locator, update.rights_statement, topics,
+                update.poll_interval_minutes.map(|v| v.min(i32::MAX as u32) as i32),
+                update.per_scan_limit.map(|v| v.min(i32::MAX as u32) as i32), update.notes, now],
+        )?;
+        if let Some(locator) = update.locator.as_deref() {
+            transaction.execute(
+                "UPDATE nip_podcast_subscriptions SET feed_url = ?, show_name = COALESCE(?, show_name), etag = NULL, last_modified = NULL, next_poll_at = NULL, last_error_code = NULL, consecutive_failures = 0 WHERE source_id = ?",
+                params![locator, update.display_name, source_id.as_str()],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(true)
     }
 
     /// Change the registry state and mirror it into the podcast adapter so a
@@ -844,25 +860,34 @@ impl Store {
         state: SourceState,
         now: DateTime<Utc>,
     ) -> Result<bool, StoreError> {
-        let transaction = self.connection.transaction()?;
-        let changed = transaction.execute(
-            "UPDATE nip_sources SET state = ?, updated_at = ?
-             WHERE source_id = ? AND state <> ?",
-            params![
-                registry_state_as_str(state),
-                now,
-                source_id.as_str(),
-                registry_state_as_str(state)
-            ],
+        let exists: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM nip_sources WHERE source_id = ?)",
+            params![source_id.as_str()],
+            |row| row.get(0),
         )?;
-        if changed == 1 {
-            transaction.execute(
-                "UPDATE nip_podcast_subscriptions SET state = ? WHERE source_id = ?",
-                params![registry_state_as_str(state), source_id.as_str()],
-            )?;
+        if !exists {
+            return Ok(false);
         }
+        let transaction = self.connection.transaction()?;
+        let prior: Option<String> = transaction.query_row(
+            "SELECT COALESCE(o.state, s.state) FROM nip_sources s LEFT JOIN nip_source_registry_overlay o ON o.source_id = s.source_id WHERE s.source_id = ?",
+            params![source_id.as_str()], |row| row.get(0),
+        )?;
+        if prior.as_deref() == Some(registry_state_as_str(state)) {
+            transaction.commit()?;
+            return Ok(false);
+        }
+        transaction.execute(
+            "INSERT INTO nip_source_registry_overlay (source_id, state, updated_at) VALUES (?, ?, ?)
+             ON CONFLICT (source_id) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at",
+            params![source_id.as_str(), registry_state_as_str(state), now],
+        )?;
+        transaction.execute(
+            "UPDATE nip_podcast_subscriptions SET state = ? WHERE source_id = ?",
+            params![registry_state_as_str(state), source_id.as_str()],
+        )?;
         transaction.commit()?;
-        Ok(changed == 1)
+        Ok(true)
     }
 
     /// Correct a podcast locator and forget the conditional-fetch bookkeeping so
@@ -883,10 +908,11 @@ impl Store {
             params![feed_url, show_name, source_id.as_str()],
         )?;
         transaction.execute(
-            "UPDATE nip_sources
-             SET locator = ?, display_name = ?, updated_at = ?
-             WHERE source_id = ?",
-            params![feed_url, show_name, now, source_id.as_str()],
+            "INSERT INTO nip_source_registry_overlay (source_id, locator, display_name, updated_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT (source_id) DO UPDATE SET locator = excluded.locator,
+                 display_name = excluded.display_name, updated_at = excluded.updated_at",
+            params![source_id.as_str(), feed_url, show_name, now],
         )?;
         transaction.commit()?;
         Ok(subscription_changed == 1)
@@ -1271,11 +1297,12 @@ impl Store {
                 SELECT 1
                 FROM nip_acquisition_bindings b
                 JOIN nip_sources s ON s.source_id = b.source_id
+                LEFT JOIN nip_source_registry_overlay o ON o.source_id = s.source_id
                 WHERE b.worker_site_id = ? AND b.source_id = ?
                   AND b.worker_kind = ? AND b.worker_locator = ? AND b.state = 'bound'
                   AND s.source_type = 'podcast' AND s.source_kind = 'podcast'
-                  AND s.rights_status = 'approved' AND s.state = 'active'
-                  AND s.locator = ?
+                  AND s.rights_status = 'approved' AND COALESCE(o.state, s.state) = 'active'
+                  AND COALESCE(o.locator, s.locator) = ?
             )",
             params![
                 worker_site_id,
@@ -1605,10 +1632,12 @@ impl Store {
             "SELECT EXISTS(
                 SELECT 1 FROM nip_acquisition_bindings b
                 JOIN nip_sources s ON s.source_id = b.source_id
+                LEFT JOIN nip_source_registry_overlay o ON o.source_id = s.source_id
                 WHERE b.worker_site_id = ? AND b.source_id = ?
                   AND b.worker_kind = ? AND b.worker_locator = ? AND b.state = 'bound'
                   AND s.source_type = 'podcast' AND s.source_kind = 'podcast'
-                  AND s.rights_status = 'approved' AND s.state = 'active' AND s.locator = ?
+                  AND s.rights_status = 'approved' AND COALESCE(o.state, s.state) = 'active'
+                  AND COALESCE(o.locator, s.locator) = ?
             )",
             params![
                 worker_site_id,
@@ -7127,6 +7156,11 @@ fn apply_migrations_through(
     }
     if current_version < 23 && target_version >= 23 {
         apply_migration(connection, 23, "nip_phase5", MIGRATION_23)?;
+        current_version = 23;
+        applied_any = true;
+    }
+    if current_version < 24 && target_version >= 24 {
+        apply_migration(connection, 24, "source_registry_overlay", MIGRATION_24)?;
         applied_any = true;
     }
     if applied_any {
@@ -8606,7 +8640,7 @@ mod tests {
                     "DROP TABLE nip_acquisition_transcripts;
                      DROP TABLE nip_acquisition_items;
                      DROP TABLE nip_acquisition_runs;
-                     DELETE FROM nip_schema_migrations WHERE version IN (22, 23);
+                     DELETE FROM nip_schema_migrations WHERE version IN (22, 23, 24);
                      DELETE FROM nip_feature_definitions WHERE feature_key LIKE 'nip.%';",
                 )
                 .unwrap();
@@ -12128,7 +12162,7 @@ mod tests {
         drop(connection);
 
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version(), 23);
+        assert_eq!(store.schema_version(), LATEST_SCHEMA_VERSION);
         let event = store.event("legacy-event").unwrap().unwrap();
         assert_eq!(event.content_text.as_deref(), Some("legacy body"));
         let claim = store

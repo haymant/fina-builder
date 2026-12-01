@@ -101,7 +101,7 @@ async function addFixtureFeed(page: Page, sourceId: string) {
   await page.getByTestId('tab-overview').click()
 }
 
-async function addAndBindAcquisitionFixture(page: Page, sourceId: string) {
+async function addAndBindAcquisitionFixture(page: Page, sourceId: string, nip: Awaited<ReturnType<typeof connectNip>>) {
   const feedUrl = 'https://nip-e2e-binding.test/feed.xml'
   const displayName = 'Top Trader Unplugged — synthetic Playwright fixture'
   const editedDisplayName = 'Top Trader Unplugged — edited synthetic Playwright fixture'
@@ -131,6 +131,11 @@ async function addAndBindAcquisitionFixture(page: Page, sourceId: string) {
   await editForm.getByLabel('Display name').fill(editedDisplayName)
   await editForm.getByRole('button', { name: 'Save' }).click()
   await expect(page.getByTestId(`source-table-row-${sourceId}`)).toContainText(editedDisplayName)
+  await expect(page.getByTestId('source-drawer')).toHaveCount(0)
+  const persistedEditedSources = await nip<Array<{ source_id: string; display_name: string }>>('list_sources', { include_removed: true })
+  expect(persistedEditedSources).toEqual(expect.arrayContaining([
+    expect.objectContaining({ source_id: sourceId, display_name: editedDisplayName }),
+  ]))
 
   const bindingForm = page.getByTestId('acquisition-binding-form')
   await expect(bindingForm.getByLabel('Worker profile').locator('option')).toHaveCount(2)
@@ -255,7 +260,7 @@ test('an empty disposable NIP lake reaches a thesis-origin video episode without
   await expect(page.getByTestId('tab-sources')).toHaveAttribute('aria-selected', 'false')
 
   const acquisitionSourceId = `toptradersunplugged-${runId}`
-  await addAndBindAcquisitionFixture(page, acquisitionSourceId)
+  await addAndBindAcquisitionFixture(page, acquisitionSourceId, nip)
   await page.getByTestId('tab-schedules').click()
   const runNow = page.getByTestId(`acquisition-run-now-${acquisitionSourceId}`)
   await expect(runNow).toBeEnabled()
@@ -328,6 +333,27 @@ test('an empty disposable NIP lake reaches a thesis-origin video episode without
   const thesesAfterAcquisition = await nip<Array<{ thesis_id: string; status: string; title: string }>>('list_theses')
   expect(thesesAfterAcquisition).toEqual(expect.arrayContaining([
     expect.objectContaining({ thesis_id: hypothesis.thesis_id, status: 'draft', title: hypothesis.title }),
+  ]))
+
+  // Verify source maintenance through the visible selection/bulk action, then
+  // independently confirm that NIP persisted the lifecycle transition.
+  await page.getByTestId('tab-sources').click()
+  const sourceRow = page.getByTestId(`source-table-row-${acquisitionSourceId}`)
+  await expect(sourceRow).toContainText('Top Trader Unplugged — edited synthetic Playwright fixture')
+  await sourceRow.getByTestId(`source-select-${acquisitionSourceId}`).check()
+  const bulkBar = page.getByTestId('sources-bulk-bar')
+  await expect(bulkBar).toContainText('1 selected')
+  await bulkBar.getByTestId('sources-bulk-remove').click()
+  await expect.poll(async () => {
+    const records = await nip<Array<{ source_id: string; state: string }>>('list_sources', { include_removed: true })
+    const record = records.find((item) => item.source_id === acquisitionSourceId)
+    const errors = await page.getByRole('alert').allTextContents()
+    return JSON.stringify({ state: record?.state, errors })
+  }).toContain('"state":"removed"')
+  await expect(page.getByTestId(`source-state-${acquisitionSourceId}`)).toHaveText('removed')
+  const persistedRemovedSource = await nip<Array<{ source_id: string; state: string }>>('list_sources', { include_removed: true })
+  expect(persistedRemovedSource).toEqual(expect.arrayContaining([
+    expect.objectContaining({ source_id: acquisitionSourceId, state: 'removed' }),
   ]))
 
   const sourceId = `e2e-journey-${runId}`

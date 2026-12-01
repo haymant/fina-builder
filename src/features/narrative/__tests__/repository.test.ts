@@ -101,7 +101,7 @@ describe('NIP source authority repository', () => {
     })
   })
 
-  it('routes source lifecycle through exactly one NIP endpoint according to subscription presence', async () => {
+  it('routes every source lifecycle change through the authoritative NIP registry endpoint', async () => {
     const ownership = resolveSourceOwnership({
       source: podcast,
       subscription,
@@ -114,8 +114,9 @@ describe('NIP source authority repository', () => {
     expect(nipApi.setPodcastSubscriptionState).not.toHaveBeenCalled()
 
     await setSourceLifecycle({ ownership, subscription }, 'removed')
-    expect(nipApi.setPodcastSubscriptionState).toHaveBeenCalledWith(podcast.source_id, 'removed')
-    expect(nipApi.setSourceState).toHaveBeenCalledTimes(1)
+    expect(nipApi.setSourceState).toHaveBeenCalledWith(podcast.source_id, 'removed')
+    expect(nipApi.setSourceState).toHaveBeenCalledTimes(2)
+    expect(nipApi.setPodcastSubscriptionState).not.toHaveBeenCalled()
     expect(scraperApi.scrapeSchedule).not.toHaveBeenCalled()
     expect(scraperApi.scrapeTrigger).not.toHaveBeenCalled()
   })

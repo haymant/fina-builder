@@ -137,11 +137,10 @@ export async function setSourceLifecycle(
     throw new Error('This compatibility record is read-only here; no scraper write or fallback was attempted.')
   }
   const sourceId = action.ownership.reference.sourceId
-  if (action.subscription) {
-    await narrativeApi.setPodcastSubscriptionState(sourceId, state)
-  } else {
-    await narrativeApi.setSourceState(sourceId, state)
-  }
+  // The registry endpoint owns lifecycle for every source kind and mirrors
+  // state into the podcast adapter where applicable. The legacy subscription
+  // endpoint can fail when a podcast registry row has no adapter subscription.
+  await narrativeApi.setSourceState(sourceId, state)
 }
 
 /** Preflight a bulk operation before routing any individual write. */

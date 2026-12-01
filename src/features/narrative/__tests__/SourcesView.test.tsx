@@ -50,6 +50,14 @@ describe('SourcesView (NIP authority)', () => {
     expect(screen.queryByTestId('source-table-row-fina-site-a')).toBeNull()
   })
 
+  it('exposes the worker-profile prefill path from Add source in the Sources view', async () => {
+    await renderView()
+    expect(screen.getByTestId('source-prefill-entry-hint').textContent).toContain('Start from worker profile')
+    fireEvent.click(screen.getByTestId('add-source-open'))
+    expect(screen.getByRole('dialog', { name: 'Add a source' })).toBeTruthy()
+    expect(screen.getByLabelText('Start from worker profile')).toBeTruthy()
+  })
+
   it('renders source rows with NIP as the product authority regardless of worker inventory', async () => {
     await renderView()
     expect(screen.getByTestId('source-table-row-alpaca-news')).toBeTruthy()
@@ -81,6 +89,14 @@ describe('SourcesView (NIP authority)', () => {
     expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy()
   })
 
+  it('requires restoring a removed source before editing it', async () => {
+    await renderView()
+    expect(screen.getByTestId('source-edit-local-notes').hasAttribute('disabled')).toBe(true)
+    fireEvent.click(screen.getByTestId('source-table-row-local-notes'))
+    expect(screen.getByRole('dialog', { name: 'Source Local notes' }).textContent).toContain('Restore it from the source row first')
+    expect(screen.queryByTestId('edit-source-local-notes')).toBeNull()
+  })
+
   it('keeps Edit beside the source name and truncates long table values with hover titles', async () => {
     await renderView()
     const table = screen.getByTestId('sources-table-podcast')
@@ -108,8 +124,8 @@ describe('SourcesView (NIP authority)', () => {
     await renderView()
     fireEvent.click(screen.getByTestId('source-select-ttu-podcast'))
     fireEvent.click(screen.getByTestId('sources-bulk-pause'))
-    await waitFor(() => expect(narrativeApiMock.setPodcastSubscriptionState).toHaveBeenCalledWith('ttu-podcast', 'paused'))
-    expect(narrativeApiMock.setSourceState).not.toHaveBeenCalled()
+    await waitFor(() => expect(narrativeApiMock.setSourceState).toHaveBeenCalledWith('ttu-podcast', 'paused'))
+    expect(narrativeApiMock.setPodcastSubscriptionState).not.toHaveBeenCalled()
     expect(scraperApiMock.scrapeSchedule).not.toHaveBeenCalled()
     expect(scraperApiMock.scrapeTrigger).not.toHaveBeenCalled()
     expect(screen.queryByTestId('sources-bulk-run-now')).toBeNull()
