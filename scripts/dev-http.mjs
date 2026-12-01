@@ -7,6 +7,7 @@ import { homedir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { loadLocalEnv } from './lib/local-env.mjs'
+import { finaScraperBinMissingHelp, resolveFinaScraperBin } from './lib/fina-scraper-bin.mjs'
 import { applyRuntimeEnvironment } from './lib/runtime-env.mjs'
 
 export { loadLocalEnv }
@@ -19,7 +20,7 @@ let stopping = false
 function usage() {
   console.log(`Usage: npm run dev:http [-- --cpu|--cuda] [--public]
 
-Builds riga-mcp and tac-engine, then starts the HTTP engines, the trade-repo MCP server,
+Builds riga-mcp and tac-engine, then starts the NIP HTTP service, other HTTP engines, the trade-repo MCP server,
 the qlib book/R&D bridges, the RiskCube bridge, the fina-scraper MCP server
 (Streamable HTTP on 127.0.0.1:8798, when its binary is built and NIP_LAKE_DIR
 is set), and Vite.
@@ -144,6 +145,7 @@ async function assertPortsFree() {
   for (const [label, port] of [
     ['Vite', 5173],
     ['riga-mcp', 8788],
+    ['NIP HTTP service', 8794],
     ['tac-engine HTTP bridge', Number(process.env.TAC_MCP_HTTP_PORT ?? 8790)],
     ['trade-repo MCP', Number(process.env.TRADE_REPO_HTTP_PORT ?? 8792)],
     ['book MCP bridge', Number(process.env.BOOK_MCP_HTTP_PORT ?? 8795)],
@@ -215,6 +217,26 @@ async function waitForPort(label, port, timeoutMs = 120_000) {
   throw new Error(`${label} did not start listening on port ${port} within ${timeoutMs / 1000} seconds.`)
 }
 
+async function waitForNipHealth(timeoutMs = 120_000) {
+  const deadline = Date.now() + timeoutMs
+  const healthUrl = 'http://127.0.0.1:8794/health'
+  while (Date.now() < deadline) {
+    if (stopping) throw new Error('NIP HTTP service stopped before becoming healthy.')
+    try {
+      const response = await fetch(healthUrl, { signal: AbortSignal.timeout(2_000) })
+      if (response.ok) {
+        const body = await response.json()
+        const readiness = body?.readiness ?? body?.nip?.readiness
+        if (readiness === 'ready') return
+      }
+    } catch {
+      // NIP may have bound its port while still opening the local store.
+    }
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 300))
+  }
+  throw new Error(`NIP HTTP service did not report ready at ${healthUrl} within ${timeoutMs / 1000} seconds.`)
+}
+
 async function waitForOptionalPort(label, port, child, timeoutMs = 120_000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
@@ -238,6 +260,10 @@ async function main() {
   if (envFiles.length > 0) console.log(`[dev:http] Loaded local environment from ${envFiles.join(', ')}.`)
   const cargoBin = resolve(process.env.CARGO_HOME || resolve(homedir(), '.cargo'), 'bin')
   process.env.CARGO_TARGET_DIR ??= resolve(root, 'modules/target')
+  const scraperBinary = resolveFinaScraperBin(root, process.env)
+  if (!scraperBinary) throw new Error(finaScraperBinMissingHelp(root, process.env))
+  process.env.FINA_SCRAPER_BIN = scraperBinary
+  console.log(`[dev:http] Using fina-scraper worker: ${scraperBinary}`)
   const cargoExecutable = resolve(cargoBin, process.platform === 'win32' ? 'cargo.exe' : 'cargo')
   if (existsSync(cargoExecutable) && !process.env.PATH.split(delimiter).includes(cargoBin)) {
     process.env.PATH = `${cargoBin}${delimiter}${process.env.PATH}`
@@ -281,6 +307,11 @@ async function main() {
   startService('riga-mcp', rigaBinary, [
     '--transport', 'http', '--bind', '127.0.0.1:8788', '--allowed-host', 'localhost', '--allowed-host', '127.0.0.1',
   ])
+  // Vite proxies /nip and /nip-media to this MCP HTTP service. Without it the
+  // dashboard renders 502s and has no NIP source records to edit or bind.
+  startService('NIP HTTP service', 'cargo', [
+    'run', '-p', 'nip-engine', '--', '--transport', 'http', '--bind', '127.0.0.1:8794',
+  ])
   startService('tac-engine HTTP bridge', process.execPath, [resolve(root, 'scripts/tac-mcp-http.mjs')])
   startService('trade-repo MCP', process.execPath, [resolve(root, 'scripts/trade-repo-mcp-http.mjs'), '--seed'])
   const book = startService('book MCP bridge', process.execPath, [resolve(root, 'scripts/book-mcp-http.mjs')], { optional: true })
@@ -295,6 +326,7 @@ async function main() {
 
   await Promise.all([
     waitForPort('riga-mcp', 8788),
+    waitForNipHealth(),
     waitForPort('tac-engine HTTP bridge', Number(process.env.TAC_MCP_HTTP_PORT ?? 8790)),
     waitForPort('trade-repo MCP', Number(process.env.TRADE_REPO_HTTP_PORT ?? 8792)),
     waitForPort('Vite', 5173),
@@ -308,6 +340,7 @@ async function main() {
   ])
   if (stopping) return
   console.log(`\n[dev:http] Ready: http://127.0.0.1:5173/${options.publicHost ? ' (Vite bound to 0.0.0.0)' : ''}`)
+  console.log('[dev:http] Ready: NIP HTTP service at http://127.0.0.1:8794/mcp.')
   console.log('[dev:http] Ready: trade-repo MCP at http://127.0.0.1:8792/mcp.')
   console.log(`[dev:http] Optional bridges: book ${bookReady ? 'ready' : 'unavailable'}, R&D ${rdReady ? 'ready' : 'unavailable'}, RiskCube ${riskcubeReady ? 'ready' : 'unavailable'}, fina-scraper ${finaScraperReady ? 'ready' : 'unavailable'}.`)
   console.log('[dev:http] Press Ctrl+C to stop all services.')

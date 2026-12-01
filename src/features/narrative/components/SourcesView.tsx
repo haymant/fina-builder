@@ -241,7 +241,12 @@ export function SourcesView({
               </div>
             )}
           </section>
-        )) : <p className="mt-3 text-[11px] text-muted">No sources match the current search or filter.</p>}
+        )) : sources.length === 0 ? (
+          <div className="mt-3 rounded border border-line bg-panel p-3 text-[11px] text-muted" role="status" data-testid="sources-empty-state">
+            <p><strong className="text-main">No NIP sources are registered yet.</strong> Use Add source above to register a feed with its rights statement and confirmation.</p>
+            <p className="mt-1">A worker YAML profile is not a NIP source. Source-row Edit actions appear after a NIP source has been registered; worker YAML remains read-only here.</p>
+          </div>
+        ) : <p className="mt-3 text-[11px] text-muted">No sources match the current search or filter.</p>}
       </PanelCard>
       <AcquisitionBindingsDiagnostics sources={sources} siteInventory={siteInventory} />
       <PanelCard title="Scraper YAML site inventory" subtitle="Configuration inventory only · separate from NIP sources and recorded schedules" collapsible={false} bodyClassName="narrative-card-body">

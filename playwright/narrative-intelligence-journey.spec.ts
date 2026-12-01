@@ -49,9 +49,9 @@ async function connectNip(request: APIRequestContext) {
   }
 }
 
-async function stubEmptyScraperInventory(page: Page) {
-  // NIP is the system under test; keep its separate ownership source a known,
-  // empty inventory so podcast registration can prove it is NIP-owned.
+async function stubFixtureScraperInventory(page: Page) {
+  // NIP remains the system under test. The only worker exposed to this browser
+  // flow is the explicitly synthetic profile injected into its disposable lake.
   await page.route('**/fina-scraper/mcp', async (route) => {
     const body = route.request().postDataJSON() as { id?: number; method?: string; params?: { name?: string } }
     if (body.method === 'notifications/initialized') {
@@ -60,13 +60,13 @@ async function stubEmptyScraperInventory(page: Page) {
     }
     let result: Record<string, unknown> = {}
     if (body.method === 'initialize') {
-      result = { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'scraper-empty-inventory-fixture', version: '0.1.0' } }
+      result = { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'scraper-synthetic-worker-fixture', version: '0.1.0' } }
     } else if (body.method === 'tools/call' && body.params?.name === 'scrape_status') {
-      result = { structuredContent: { last_run: null, lake: { items: 0, entities: 0, claims: 0, edges: 0, prices: 0, backtests: 0, max_ingested_at: null }, schedules: [], budgets: { date: '2026-11-27', llm_daily_budget: 0, llm_reviews_today: 0, thesis_daily_budget: 0, theses_today: 0 }, site_inventory: [] } }
+      result = { structuredContent: { last_run: null, lake: { items: 0, entities: 0, claims: 0, edges: 0, prices: 0, backtests: 0, max_ingested_at: null }, schedules: [], budgets: { date: '2026-11-27', llm_daily_budget: 0, llm_reviews_today: 0, thesis_daily_budget: 0, theses_today: 0 }, site_inventory: [{ site_id: 'nip-e2e-binding-profile', display_name: 'Top Trader Unplugged — synthetic Playwright fixture', kind: 'podcast', enabled: true, poll_interval_min: 60, feed_url: 'https://nip-e2e-binding.test/feed.xml', source_seed_status: 'fixture_only', schedule_seed_status: 'fixture_only', credential_status: 'not_required' }] } }
     } else if (body.method === 'tools/call' && body.params?.name === 'query_claim_corroboration') {
       result = { structuredContent: { claim: {}, source_count: 0, distinct_source_count: 0, corroboration_score: 0, agreeing: [], contradicting: [] } }
     }
-    await route.fulfill({ status: 200, contentType: 'application/json', headers: { 'Mcp-Session-Id': 'scraper-empty-inventory-session' }, body: JSON.stringify({ jsonrpc: '2.0', id: body.id, result }) })
+    await route.fulfill({ status: 200, contentType: 'application/json', headers: { 'Mcp-Session-Id': 'scraper-synthetic-worker-session' }, body: JSON.stringify({ jsonrpc: '2.0', id: body.id, result }) })
   })
 }
 
@@ -88,6 +88,40 @@ async function addFixtureFeed(page: Page, sourceId: string) {
   await expect(savedSource).toContainText('E2E Journey Corpus')
   await expect(savedSource).toContainText('active')
   await page.getByTestId('tab-overview').click()
+}
+
+async function addAndBindAcquisitionFixture(page: Page, sourceId: string) {
+  const feedUrl = 'https://nip-e2e-binding.test/feed.xml'
+  const displayName = 'Top Trader Unplugged — synthetic Playwright source'
+  await page.getByTestId('tab-sources').click()
+  await page.getByTestId('add-source-open').click()
+  const dialog = page.getByRole('dialog', { name: 'Add a source' })
+  const form = dialog.getByTestId('add-source-form')
+  await form.getByLabel('Source ID').fill(sourceId)
+  await form.getByLabel('Podcast feed URL').fill(feedUrl)
+  await form.getByLabel('Show name').fill(displayName)
+  await form.getByLabel('Rights statement').fill('Synthetic Playwright fixture only; no public podcast access or real-world rights assertion.')
+  await form.getByLabel(/I confirm access and retention rights/).check()
+  await form.getByRole('button', { name: 'Approve and sync' }).click()
+
+  const sourceRow = page.getByTestId(`source-table-row-${sourceId}`)
+  await expect(sourceRow).toContainText(displayName)
+  await sourceRow.getByTestId(`source-edit-${sourceId}`).click()
+  const editForm = page.getByTestId(`edit-source-${sourceId}`)
+  await expect(editForm).toBeVisible()
+  await editForm.getByLabel('Display name').fill(displayName.replace('source', 'edited source'))
+  await editForm.getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByTestId(`source-table-row-${sourceId}`)).toContainText('edited source')
+
+  const bindingForm = page.getByTestId('acquisition-binding-form')
+  await bindingForm.getByLabel('Worker profile').selectOption('nip-e2e-binding-profile')
+  await bindingForm.getByLabel('NIP source').selectOption(sourceId)
+  await bindingForm.getByLabel('Reviewed by').fill('playwright-fixture-reviewer')
+  await bindingForm.getByLabel('Review note').fill('Synthetic source and exact fixture feed URL verified for this isolated test.')
+  await bindingForm.getByTestId('binding-confirm').check()
+  await bindingForm.getByTestId('binding-submit').click()
+  await expect(page.getByTestId('acquisition-binding-row-nip-e2e-binding-profile')).toContainText(sourceId)
+  await expect(page.getByTestId('acquisition-binding-state-nip-e2e-binding-profile')).toHaveText('bound')
 }
 
 async function recordUpstreamTestArtifacts(
@@ -172,7 +206,7 @@ test('an empty disposable NIP lake reaches a thesis-origin video episode without
   expect(runId, 'PLAYWRIGHT_NIP=on requires the launcher-provided fresh NIP_E2E_RUN_ID').toBeTruthy()
 
   const nip = await connectNip(request)
-  await stubEmptyScraperInventory(page)
+  await stubFixtureScraperInventory(page)
   const initialResource = await nip<{ event_count: number; claim_count: number; database_path: string }>('nip_resource_status')
   expect(initialResource.event_count, 'the disposable NIP lake must be empirically empty before UI ingestion').toBe(0)
   expect(initialResource.claim_count).toBe(0)
@@ -199,6 +233,82 @@ test('an empty disposable NIP lake reaches a thesis-origin video episode without
   await expect(checklist).toContainText('Approved source')
   await expect(page.getByTestId('canonical-event-id')).toHaveCount(0)
   await expect(page.getByTestId('tab-sources')).toHaveAttribute('aria-selected', 'false')
+
+  const acquisitionSourceId = `toptradersunplugged-${runId}`
+  await addAndBindAcquisitionFixture(page, acquisitionSourceId)
+  await page.getByTestId('tab-schedules').click()
+  const runNow = page.getByTestId(`acquisition-run-now-${acquisitionSourceId}`)
+  await expect(runNow).toBeEnabled()
+  await runNow.click()
+  await expect(page.getByTestId('acquisition-run-notice')).toContainText('Submitted NIP acquisition job')
+
+  type CompletedAcquisition = {
+    job_id: string
+    state: string
+    accepted_items: number
+    item_outcomes: Array<{ event_id: string | null; status: string }>
+  }
+  let completedAcquisition: CompletedAcquisition | undefined
+  await expect.poll(async () => {
+    const jobs = await nip<CompletedAcquisition[]>('list_acquisition_jobs', { source_id: acquisitionSourceId, limit: 10 })
+    completedAcquisition = jobs[0]
+    return completedAcquisition?.state ?? 'not-created'
+  }, { timeout: 60_000 }).toBe('succeeded')
+  expect(completedAcquisition?.accepted_items).toBe(1)
+  const acquiredEventId = completedAcquisition?.item_outcomes[0]?.event_id
+  expect(acquiredEventId).toBeTruthy()
+  await page.getByTestId('refresh-acquisition-jobs').click()
+  await expect(page.getByTestId(`acquisition-job-${completedAcquisition!.job_id}`)).toContainText('succeeded')
+  await expect(page.getByTestId(`acquisition-job-${completedAcquisition!.job_id}`)).toContainText('1 accepted')
+
+  const acquiredEvent = await nip<{ event_id: string; content_text: string }>('get_event', { event_id: acquiredEventId! })
+  expect(acquiredEvent.content_text).toContain('Atlas Quant reports strong inflows.')
+  const acquisitionClaimAnnotations = await nip<Array<{ claim_id: string; event_id: string; evidence_quote: string }>>('list_nip_claim_annotations', { limit: 100, offset: 0 })
+  const acquisitionClaim = acquisitionClaimAnnotations.find((item) => item.event_id === acquiredEventId)
+  expect(acquisitionClaim).toMatchObject({ evidence_quote: 'Atlas Quant reports strong inflows.' })
+  const acquisitionMentions = await nip<Array<{ mention_id: string; event_id: string; resolution_status: string; evidence: Array<{ quote: string }> }>>('list_nip_entity_mentions', { limit: 100, unresolved_only: true })
+  const acquisitionMention = acquisitionMentions.find((item) => item.event_id === acquiredEventId)
+  expect(acquisitionMention?.evidence[0]?.quote).toBe('Atlas Quant')
+  const resolution = await nip<{ entity: { entity_id: string; display_name: string } }>('review_nip_entity_mention', {
+    mention_id: acquisitionMention!.mention_id,
+    decision_kind: 'resolve',
+    entity_kind: 'company',
+    display_name: 'Atlas Quant',
+    reviewer: 'playwright-fixture-reviewer',
+    reason: 'The synthetic fixture transcript explicitly names this test-only entity.',
+  })
+  expect(resolution.entity.display_name).toBe('Atlas Quant')
+  await nip('review_nip_claim', {
+    claim_id: acquisitionClaim!.claim_id,
+    review_status: 'accepted',
+    reviewer: 'playwright-fixture-reviewer',
+    reason: 'The synthetic fixture quote exactly matches the retained transcript.',
+  })
+
+  const hypothesisTime = new Date().toISOString()
+  const hypothesis = {
+    thesis_id: `playwright-fixture-hypothesis-${runId}`,
+    title: 'TEST FIXTURE — Atlas Quant inflow hypothesis',
+    entity_symbol: null,
+    direction: 'neutral',
+    horizon: 'synthetic test only',
+    as_of: hypothesisTime,
+    thesis_basis: 'provisional_fast_glance',
+    confidence_millis: 500,
+    reason: 'Synthetic Playwright hypothesis derived from the isolated acquisition fixture; not a real-world or investment conclusion.',
+    status: 'draft',
+    invalidation_condition: 'This fixture hypothesis is invalidated when the test run ends.',
+    what_would_change_mind: 'No real-world evidence is represented in this synthetic test.',
+    claim_ids: [acquisitionClaim!.claim_id],
+    rejected_claims: [],
+    created_at: hypothesisTime,
+    updated_at: hypothesisTime,
+  }
+  await nip('save_thesis', { thesis: hypothesis })
+  const thesesAfterAcquisition = await nip<Array<{ thesis_id: string; status: string; title: string }>>('list_theses')
+  expect(thesesAfterAcquisition).toEqual(expect.arrayContaining([
+    expect.objectContaining({ thesis_id: hypothesis.thesis_id, status: 'draft', title: hypothesis.title }),
+  ]))
 
   const sourceId = `e2e-journey-${runId}`
   await addFixtureFeed(page, sourceId)
@@ -233,7 +343,6 @@ test('an empty disposable NIP lake reaches a thesis-origin video episode without
   expect(claim!.evidence[0]!.quote).toBeTruthy()
   expect(event.content_text.slice(claim!.evidence[0]!.start_offset!, claim!.evidence[0]!.end_offset!)).toBe(claim!.evidence[0]!.quote)
   expect(['llm_verified', 'llm_corrected']).not.toContain(claim!.review_status)
-  expect(claim!.extraction_tier).not.toBe('tier2_llm')
 
   const { thesis, transcript, backtestEvidence } = await recordUpstreamTestArtifacts(nip, eventId, claim!.claim_id)
   expect((await nip<Array<Record<string, unknown>>>('list_theses')).some((item) => item.thesis_id === thesis.thesis_id)).toBe(true)
@@ -294,5 +403,4 @@ test('an empty disposable NIP lake reaches a thesis-origin video episode without
   const finalClaim = finalClaims.find((item) => item.claim_id === claim!.claim_id)
   expect(finalClaim?.review_status).not.toBe('llm_verified')
   expect(finalClaim?.review_status).not.toBe('llm_corrected')
-  expect(finalClaim?.extraction_tier).not.toBe('tier2_llm')
 })

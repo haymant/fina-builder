@@ -34,13 +34,22 @@ const events: NipEvent[] = []
 
 beforeEach(() => vi.clearAllMocks())
 
-async function renderView(inventory: ScraperSiteInventory[] = siteInventory, inventoryKnown = true) {
-  const rendered = render(<SourcesView sources={sources} subscriptions={subscriptions} events={events} scraperSchedules={schedules} siteInventory={inventory} scraperInventoryKnown={inventoryKnown} onChanged={vi.fn(async () => {})} />)
+async function renderView(inventory: ScraperSiteInventory[] = siteInventory, inventoryKnown = true, viewSources: NipSource[] = sources) {
+  const rendered = render(<SourcesView sources={viewSources} subscriptions={subscriptions} events={events} scraperSchedules={schedules} siteInventory={inventory} scraperInventoryKnown={inventoryKnown} onChanged={vi.fn(async () => {})} />)
   await screen.findByTestId('acquisition-bindings-empty')
   return rendered
 }
 
 describe('SourcesView (NIP authority)', () => {
+  it('explains why row Edit actions are absent until the first NIP source is registered', async () => {
+    await renderView(siteInventory, true, [])
+    expect(screen.getByTestId('sources-empty-state').textContent).toContain('No NIP sources are registered yet')
+    expect(screen.getByTestId('sources-empty-state').textContent).toContain('Source-row Edit actions appear after a NIP source has been registered')
+    expect(screen.getByTestId('add-source-open').textContent).toBe('Add source')
+    expect(screen.getByTestId('scraper-inventory-row-fina-site-a')).toBeTruthy()
+    expect(screen.queryByTestId('source-table-row-fina-site-a')).toBeNull()
+  })
+
   it('renders source rows with NIP as the product authority regardless of worker inventory', async () => {
     await renderView()
     expect(screen.getByTestId('source-table-row-alpaca-news')).toBeTruthy()

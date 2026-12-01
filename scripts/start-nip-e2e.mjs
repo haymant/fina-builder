@@ -40,14 +40,14 @@ if (existsSync(runRoot) || existsSync(dataDir)) {
   throw new Error(`Refusing to reuse or delete existing NIP E2E data: ${runRoot}`)
 }
 
-// The binding journey needs one deterministic worker profile whose matching
-// NIP source can be created without a subscription or fetch. The wrapper only
-// amends `init` output for this fresh E2E lake; all other worker operations are
-// delegated unchanged to the real subordinate binary.
+// The acquisition journey needs one deterministic worker profile whose matching
+// NIP source can be reviewed without touching the public podcast feed. The
+// wrapper amends `init` output and provides synthetic nip-acquire-v1 batches
+// only for MCP stdio; other worker operations are delegated unchanged.
 mkdirSync(runRoot, { recursive: true })
 const bindingProfile = {
   site_id: 'nip-e2e-binding-profile',
-  display_name: 'NIP E2E binding-only podcast profile',
+  display_name: 'Top Trader Unplugged — synthetic Playwright fixture',
   kind: 'podcast',
   enabled: true,
   poll_interval_min: 60,
@@ -59,9 +59,11 @@ const bindingProfile = {
 const wrapperRoot = resolve(root, 'playwright/.data/nip/.worker-wrappers')
 mkdirSync(wrapperRoot, { recursive: true })
 const scraperWrapper = resolve(wrapperRoot, `${runId}.mjs`)
+const fixtureWorker = resolve(root, 'playwright/support/nip-acquisition-worker-fixture.mjs')
 writeFileSync(scraperWrapper, `#!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process'
 const binary = ${JSON.stringify(scraperBin)}
+const fixtureWorker = ${JSON.stringify(fixtureWorker)}
 const args = process.argv.slice(2)
 if (args[0] === 'init') {
   const result = spawnSync(binary, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: process.env })
@@ -72,6 +74,10 @@ if (args[0] === 'init') {
   inventory.site_inventory = inventory.site_inventory.filter((site) => site.site_id !== 'nip-e2e-binding-profile')
   inventory.site_inventory.push(${JSON.stringify(bindingProfile)})
   process.stdout.write(JSON.stringify(inventory))
+} else if (args[0] === 'mcp' && args.includes('stdio')) {
+  const child = spawn(process.execPath, [fixtureWorker], { stdio: 'inherit', env: process.env })
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal))
+  child.on('exit', (code, signal) => process.exit(code ?? (signal ? 1 : 0)))
 } else {
   const child = spawn(binary, args, { stdio: 'inherit', env: process.env })
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal))
