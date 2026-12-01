@@ -254,6 +254,40 @@ export interface NipAcquisitionSourceBinding {
   review_note: string | null
 }
 
+export interface NipAcquisitionItemOutcome {
+  worker_item_id: string | null
+  status: string
+  event_id: string | null
+  replay: boolean
+  detail: string | null
+}
+
+export interface NipAcquisitionJob {
+  job_id: string
+  source_id: string
+  worker_site_id: string
+  trigger_origin: string
+  state: string
+  requested_since: string | null
+  requested_as_of: string
+  max_items: number
+  worker_run_id: string | null
+  started_at: string
+  completed_at: string | null
+  accepted_items: number
+  rejected_items: number
+  item_outcomes: NipAcquisitionItemOutcome[]
+  diagnostics: string[]
+}
+
+export interface NipAcquisitionSubmission {
+  job_id: string
+  source_id: string
+  worker_site_id: string
+  status: string
+  poll_tool: string
+}
+
 export interface NipPodcastEpisode {
   source_id: string
   source_native_id: string | null

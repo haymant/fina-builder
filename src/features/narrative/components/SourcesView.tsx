@@ -175,6 +175,7 @@ export function SourcesView({
   const drawerSource = drawerId ? sources.find((source) => source.source_id === drawerId) ?? null : null
   const drawerOwnership = drawerSource ? ownershipBySource.get(drawerSource.source_id) ?? null : null
   const drawerEvents = drawerSource ? events.filter((event) => event.source_id === drawerSource.source_id).slice(0, 5) : []
+  const openSourceEditor = (sourceId: string) => setDrawerId(sourceId)
 
   return (
     <div className="space-y-3" data-testid="sources-view">
@@ -208,7 +209,7 @@ export function SourcesView({
             {collapsedGroups.has(group.id) ? null : (
               <div className="mt-2 overflow-x-auto">
                 <table className="narrative-table" data-testid={`sources-table-${group.id}`}>
-                  <thead><tr><th aria-label="Select" /><th aria-label="Favourite" /><th>Name</th><th>Kind</th><th>Product authority</th><th>NIP state</th><th>NIP subscription health</th><th>NIP events</th><th>NIP episodes</th><th>Last checked</th><th>Next poll</th><th>Poll interval</th><th>Per-scan</th><th>Topics</th></tr></thead>
+                  <thead><tr><th aria-label="Select" /><th aria-label="Favourite" /><th>Name</th><th>Kind</th><th>Product authority</th><th>NIP state</th><th>NIP subscription health</th><th>NIP events</th><th>NIP episodes</th><th>Last checked</th><th>Next poll</th><th>Poll interval</th><th>Per-scan</th><th>Topics</th><th>Actions</th></tr></thead>
                   <tbody>
                     {group.rows.map((source) => {
                       const subscription = subscriptionBySource.get(source.source_id)
@@ -217,7 +218,7 @@ export function SourcesView({
                         ? `error ${subscription.last_error_code} · ${subscription.consecutive_failures} failure${subscription.consecutive_failures === 1 ? '' : 's'}`
                         : subscription ? 'ok' : 'no feed record'
                       return (
-                        <tr key={source.source_id} data-testid={`source-table-row-${source.source_id}`} data-source-origin={ownership.persistedOrigin} data-native-reference={JSON.stringify(ownership.reference)} onClick={() => setDrawerId(source.source_id)} className="cursor-pointer">
+                        <tr key={source.source_id} data-testid={`source-table-row-${source.source_id}`} data-source-origin={ownership.persistedOrigin} data-native-reference={JSON.stringify(ownership.reference)} onClick={() => openSourceEditor(source.source_id)} className="cursor-pointer">
                           <td onClick={(event) => event.stopPropagation()}><input type="checkbox" aria-label={`Select ${source.display_name}`} checked={selected.has(source.source_id)} onChange={() => toggleSelected(source.source_id)} data-testid={`source-select-${source.source_id}`} /></td>
                           <td onClick={(event) => event.stopPropagation()}><button type="button" aria-label={`Favourite ${source.display_name}`} aria-pressed={favourites.has(source.source_id)} onClick={() => toggleFavourite(source.source_id)} data-testid={`source-favourite-${source.source_id}`}><Star size={13} fill={favourites.has(source.source_id) ? 'currentColor' : 'none'} /></button></td>
                           <td><strong className="text-xs text-main">{source.display_name}</strong><span className="block max-w-44 truncate text-[10px] text-muted" title={source.locator ?? undefined}>{source.locator ?? 'No locator'}</span></td>
@@ -232,6 +233,7 @@ export function SourcesView({
                           <td>{source.poll_interval_minutes} min</td>
                           <td>{source.per_scan_limit}/scan</td>
                           <td>{source.topics.join(' · ') || '—'}</td>
+                          <td onClick={(event) => event.stopPropagation()}><Button size="sm" variant="outline" onClick={() => openSourceEditor(source.source_id)} aria-label={`Edit ${source.display_name}`} data-testid={`source-edit-${source.source_id}`}>Edit</Button></td>
                         </tr>
                       )
                     })}
@@ -242,9 +244,9 @@ export function SourcesView({
           </section>
         )) : <p className="mt-3 text-[11px] text-muted">No sources match the current search or filter.</p>}
       </PanelCard>
-      <AcquisitionBindingsDiagnostics />
+      <AcquisitionBindingsDiagnostics sources={sources} siteInventory={siteInventory} />
       <PanelCard title="Scraper YAML site inventory" subtitle="Configuration inventory only · separate from NIP sources and recorded schedules" collapsible={false} bodyClassName="narrative-card-body">
-        <p className="text-[10px] text-muted">Read-only compatibility inventory from the acquisition worker, including disabled profiles. It does not create sources, grant rights, or define product schedules. NIP's explicit binding report above is the only source-to-worker mapping shown here; legacy worker schedules are not editable from this product view.</p>
+        <p className="text-[10px] text-muted">Read-only compatibility inventory from the acquisition worker, including disabled profiles. To edit a worker site YAML, use the worker-owned file at <code>{storage?.lake_dir ? `${storage.lake_dir.replace(/[\\/]+$/, '')}/_config/sites/<site-id>.yaml` : '$NIP_LAKE_DIR/_config/sites/<site-id>.yaml'}</code> outside this dashboard, then reload/restart the worker and refresh its inventory. This dashboard intentionally does not write YAML. YAML does not create a NIP source or grant rights; review an explicit binding above to authorize acquisition.</p>
         {siteInventory.length ? (
           <div className="mt-2 overflow-x-auto">
             <table className="narrative-table" data-testid="scraper-site-inventory">
@@ -281,10 +283,11 @@ export function SourcesView({
         <div className="narrative-dialog-backdrop" data-testid="source-drawer" onMouseDown={() => setDrawerId(null)}>
           <div className="narrative-dialog" role="dialog" aria-modal="true" aria-label={`Source ${drawerSource.display_name}`} onMouseDown={(event) => event.stopPropagation()}>
             <header className="narrative-dialog-head">
-              <div className="min-w-0"><p className="eyebrow">Source detail</p><h2 className="mt-1 truncate text-sm font-semibold text-main">{drawerSource.display_name}</h2><p className="mt-1 text-[10px] text-muted">{KIND_LABELS[drawerSource.kind]} · owner {drawerOwnership?.owner ?? 'unresolved'} · NIP record {drawerSource.state} · rights {drawerSource.rights_status}</p><code className="mt-1 block break-all text-[9px] text-muted">{drawerOwnership ? JSON.stringify(drawerOwnership.reference) : 'No resolved native reference'}</code></div>
+              <div className="min-w-0"><p className="eyebrow">Edit NIP source</p><h2 className="mt-1 truncate text-sm font-semibold text-main">{drawerSource.display_name}</h2><p className="mt-1 text-[10px] text-muted">This edits the NIP source record, not the scraper site YAML. {KIND_LABELS[drawerSource.kind]} · owner {drawerOwnership?.owner ?? 'unresolved'} · NIP state {drawerSource.state} · rights {drawerSource.rights_status}</p><code className="mt-1 block break-all text-[9px] text-muted">{drawerOwnership ? JSON.stringify(drawerOwnership.reference) : 'No resolved native reference'}</code></div>
               <Button variant="ghost" size="sm" onClick={() => setDrawerId(null)}>Close</Button>
             </header>
             <div className="narrative-dialog-body">
+            <EditSourceForm key={drawerSource.source_id} source={drawerSource} onDone={() => setDrawerId(null)} onChanged={onChanged} />
             <dl className="narrative-provenance">
               <div><dt>Locator</dt><dd>{drawerSource.locator ?? 'No locator (local reference)'}</dd></div>
               <div><dt>Poll interval</dt><dd>{drawerSource.poll_interval_minutes} min</dd></div>
@@ -294,7 +297,6 @@ export function SourcesView({
             </dl>
             <p className="mt-3 text-[10px] text-muted">NIP owns this source record. Worker-profile association and stale/unbound status are shown in the NIP binding diagnostics; no scraper schedule is edited here.</p>
             <section className="mt-3"><h3 className="text-xs font-semibold text-main">Retained NIP events</h3>{drawerEvents.length ? <ul className="mt-1 space-y-1">{drawerEvents.map((event) => <li key={event.event_id} className="text-[11px] text-main">{event.source_native_id ?? event.event_id} · published {formatDate(event.times.published_at)}</li>)}</ul> : <p className="mt-1 text-[10px] text-muted">No retained NIP events for this source in the current page.</p>}</section>
-            <EditSourceForm source={drawerSource} onDone={() => setDrawerId(null)} onChanged={onChanged} />
             </div>
           </div>
         </div>

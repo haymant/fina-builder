@@ -1,8 +1,15 @@
-import { render, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SchedulesView } from '../components/SchedulesView'
 import type { ScraperStatus } from '../scraperTypes'
-import type { NipPodcastSubscription, NipResourceStatus, NipSource } from '../types'
+import type { NipAcquisitionJob, NipAcquisitionSourceBinding, NipPodcastSubscription, NipResourceStatus, NipSource } from '../types'
+
+const narrativeApiMock = vi.hoisted(() => ({
+  listAcquisitionSourceBindings: vi.fn(async () => [] as NipAcquisitionSourceBinding[]),
+  listAcquisitionJobs: vi.fn(async () => [] as NipAcquisitionJob[]),
+  triggerNipAcquisition: vi.fn(async () => ({ job_id: 'job-manual-1', source_id: 'nip-show', worker_site_id: 'podcast-profile', status: 'queued', poll_tool: 'acquisition_job_status' })),
+}))
+vi.mock('../api', () => ({ narrativeApi: narrativeApiMock }))
 
 const status: ScraperStatus = {
   last_run: null,
@@ -29,13 +36,17 @@ const resource: NipResourceStatus = {
   semantic_index_state: 'disabled', semantic_model: null, warnings: [],
 }
 
-function renderView(input: { status?: ScraperStatus | null; sidecarError?: string | null } = {}) {
-  return render(<SchedulesView status={input.status === undefined ? status : input.status} sidecarError={input.sidecarError ?? null} resource={resource} subscriptions={subscriptions} sources={sources} />)
+async function renderView(input: { status?: ScraperStatus | null; sidecarError?: string | null } = {}) {
+  const rendered = render(<SchedulesView status={input.status === undefined ? status : input.status} sidecarError={input.sidecarError ?? null} resource={resource} subscriptions={subscriptions} sources={sources} />)
+  await screen.findByTestId('acquisition-jobs-empty')
+  return rendered
 }
 
+beforeEach(() => vi.clearAllMocks())
+
 describe('SchedulesView (NIP authority)', () => {
-  it('shows NIP subscription state and its owning source interval', () => {
-    renderView()
+  it('shows NIP subscription state and its owning source interval', async () => {
+    await renderView()
     const row = screen.getByTestId('nip-subscription-row-nip-show')
     expect(row.textContent).toContain('paused')
     expect(row.textContent).toContain('30 min')
@@ -43,20 +54,20 @@ describe('SchedulesView (NIP authority)', () => {
     expect(screen.getByTestId('nip-scheduler-status').textContent).toContain('running')
   })
 
-  it('shows legacy worker schedule details as a read-only diagnostic only', () => {
-    renderView()
+  it('shows legacy worker schedule details as a read-only diagnostic only', async () => {
+    await renderView()
     const row = screen.getByTestId('legacy-schedule-row-alpaca-news')
     expect(row.textContent).toContain('every 5 min')
     expect(row.textContent).toContain('finished')
     expect(row.textContent).toContain('new 4')
-    expect(screen.getByText(/No create, edit, pause, trigger, or backload operations are exposed/i)).toBeTruthy()
+    expect(screen.getByText(/Legacy worker schedule CRUD, trigger and backload operations remain unavailable/i)).toBeTruthy()
     expect(screen.queryByTestId('schedule-form')).toBeNull()
     expect(screen.queryByTestId('backload-form')).toBeNull()
     expect(screen.queryByRole('button', { name: /run now|pause|backload/i })).toBeNull()
   })
 
-  it('shows compatibility budgets and storage paths without implying NIP event import', () => {
-    renderView()
+  it('shows compatibility budgets and storage paths without implying NIP event import', async () => {
+    await renderView()
     expect(screen.getByTestId('budget-llm').textContent).toContain('7/15')
     expect(screen.getByTestId('budget-thesis').textContent).toContain('1/3')
     expect(screen.getByTestId('scraper-storage-lake-dir').textContent).toBe('/data/fina/lake')
@@ -70,17 +81,32 @@ describe('SchedulesView (NIP authority)', () => {
     expect(screen.getByText(/Legacy lake Parquet is not imported as NIP DuckDB event rows/i)).toBeTruthy()
   })
 
-  it('handles a legacy status response without schedules or storage metadata', () => {
+  it('handles a legacy status response without schedules or storage metadata', async () => {
     const legacyStatus: ScraperStatus = { last_run: null, lake: status.lake, schedules: [], budgets: status.budgets }
-    renderView({ status: legacyStatus })
+    await renderView({ status: legacyStatus })
     expect(screen.getByTestId('legacy-schedules-empty').textContent).toContain('No compatibility schedules')
     expect(screen.getByTestId('scraper-storage-unavailable').textContent).toContain('legacy status response')
   })
 
-  it('shows worker unavailability without exposing a worker operation', () => {
-    renderView({ status: null, sidecarError: 'connect ECONNREFUSED 127.0.0.1:8798' })
+  it('shows worker unavailability without exposing a worker operation', async () => {
+    await renderView({ status: null, sidecarError: 'connect ECONNREFUSED 127.0.0.1:8798' })
     expect(screen.getByTestId('legacy-schedule-sidecar-error').textContent).toContain('No worker schedule can be edited or triggered')
     expect(screen.getByTestId('scraper-storage-unavailable').textContent).toContain('Unavailable')
-    expect(screen.queryByRole('button')).toBeNull()
+    expect(screen.queryByRole('button', { name: /run now/i })).toBeNull()
+  })
+
+  it('runs an explicitly bound eligible source through NIP and displays the acquisition job', async () => {
+    const eligibleSource: NipSource = { ...sources[0], state: 'active', rights_status: 'approved' }
+    const binding: NipAcquisitionSourceBinding = { worker_site_id: 'podcast-profile', worker_kind: 'podcast', worker_locator: eligibleSource.locator, source_id: eligibleSource.source_id, state: 'bound', match_basis: 'explicit_review_exact_feed_url_source_kind_rights', detail: 'Reviewed mapping', explicit: true, reviewed_by: 'reviewer', review_note: null }
+    const job: NipAcquisitionJob = { job_id: 'job-manual-1', source_id: eligibleSource.source_id, worker_site_id: binding.worker_site_id, trigger_origin: 'manual', state: 'running', requested_since: null, requested_as_of: '2026-11-24T16:00:00Z', max_items: 3, worker_run_id: null, started_at: '2026-11-24T16:00:00Z', completed_at: null, accepted_items: 0, rejected_items: 0, item_outcomes: [], diagnostics: [] }
+    narrativeApiMock.listAcquisitionSourceBindings.mockResolvedValue([binding])
+    narrativeApiMock.listAcquisitionJobs.mockResolvedValueOnce([]).mockResolvedValue([job])
+    render(<SchedulesView status={status} sidecarError={null} resource={resource} subscriptions={subscriptions} sources={[eligibleSource]} />)
+    const runButton = await screen.findByTestId('acquisition-run-now-nip-show')
+    expect(runButton.textContent).toBe('Run now')
+    fireEvent.click(runButton)
+    await waitFor(() => expect(narrativeApiMock.triggerNipAcquisition).toHaveBeenCalledWith('nip-show'))
+    expect((await screen.findByTestId('acquisition-job-job-manual-1')).textContent).toContain('running')
+    expect(screen.getByTestId('acquisition-run-notice').textContent).toContain('Submitted NIP acquisition job')
   })
 })

@@ -59,8 +59,17 @@ describe('SourcesView (NIP authority)', () => {
     fireEvent.click(screen.getByTestId('source-table-row-ttu-podcast'))
     expect(screen.getByTestId('source-drawer').textContent).toContain('4 / 9')
     expect(screen.getByTestId('edit-source-ttu-podcast')).toBeTruthy()
+    expect(screen.getByRole('dialog', { name: 'Source TTU Podcast' }).textContent).toContain('This edits the NIP source record, not the scraper site YAML')
     expect(screen.queryByTestId('source-read-only')).toBeNull()
     expect(screen.getByText(/worker-profile association and stale\/unbound status are shown/i)).toBeTruthy()
+  })
+
+  it('opens the source editor from the prominent row Edit action', async () => {
+    await renderView()
+    fireEvent.click(screen.getByTestId('source-edit-ttu-podcast'))
+    expect(screen.getByTestId('source-drawer')).toBeTruthy()
+    expect(screen.getByTestId('edit-source-ttu-podcast')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy()
   })
 
   it('search filters rows and the Errors filter finds the failing NIP subscription', async () => {

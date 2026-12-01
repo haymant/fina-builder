@@ -1,6 +1,7 @@
 import { nip } from '../../api/nipTransport'
 import { toSnakeKeys } from '../../api/keyCase'
-import type { NipAcquisitionSourceBinding, NipAgentNarrativeGraphImport, NipAsrStatus, NipBacktestEvidence, NipCapabilities, NipClaim, NipComfyWorkspaceReport, NipEditorialCandidate, NipEditorialReviewAudit, NipEpisodeEventLookup, NipEmbeddingManifest, NipEpisodePage, NipEtfMapping, NipEventSearchPage, NipExtractionStatus, NipHealth, NipMediaArtifact, NipNarrativeCluster, NipNarrativeGraph, NipNarrativeSignalSnapshot, NipPodcastEpisode, NipPodcastSubscription, NipProviderConsent, NipProviderStatus, NipResourceStatus, NipSemanticResult, NipSource, NipSourceKind, NipSourceState, NipThesis, NipTranscript, NipTranscriptionJob } from './types'
+import type { NipAcquisitionJob, NipAcquisitionSourceBinding, NipAcquisitionSubmission } from './types'
+import type { NipAgentNarrativeGraphImport, NipAsrStatus, NipBacktestEvidence, NipCapabilities, NipClaim, NipComfyWorkspaceReport, NipEditorialCandidate, NipEditorialReviewAudit, NipEpisodeEventLookup, NipEmbeddingManifest, NipEpisodePage, NipEtfMapping, NipEventSearchPage, NipExtractionStatus, NipHealth, NipMediaArtifact, NipNarrativeCluster, NipNarrativeGraph, NipNarrativeSignalSnapshot, NipPodcastEpisode, NipPodcastSubscription, NipProviderConsent, NipProviderStatus, NipResourceStatus, NipSemanticResult, NipSource, NipSourceKind, NipSourceState, NipThesis, NipTranscript, NipTranscriptionJob } from './types'
 
 function fromTransport<T>(value: unknown): T {
   return toSnakeKeys(value) as T
@@ -48,6 +49,25 @@ export const narrativeApi = {
     }).then((value) => fromTransport<Record<string, unknown>>(value)),
   listSources: (includeRemoved = true) => nip.callTool('list_sources', { include_removed: includeRemoved }).then((value) => fromTransport<NipSource[]>(value)),
   listAcquisitionSourceBindings: () => nip.callTool('list_acquisition_source_bindings').then((value) => fromTransport<NipAcquisitionSourceBinding[]>(value)),
+  bindAcquisitionSource: (args: { workerSiteId: string; sourceId: string; reviewedBy: string; reviewNote?: string }) =>
+    nip.callTool('bind_acquisition_source', {
+      worker_site_id: args.workerSiteId,
+      source_id: args.sourceId,
+      reviewed_by: args.reviewedBy,
+      review_note: args.reviewNote,
+      user_confirmed: true,
+    }).then((value) => fromTransport<{ worker_site_id: string; state: string }>(value)),
+  unbindAcquisitionSource: (args: { workerSiteId: string; reviewedBy: string; reviewNote?: string }) =>
+    nip.callTool('unbind_acquisition_source', {
+      worker_site_id: args.workerSiteId,
+      reviewed_by: args.reviewedBy,
+      review_note: args.reviewNote,
+      user_confirmed: true,
+    }).then((value) => fromTransport<{ worker_site_id: string; state: string }>(value)),
+  triggerNipAcquisition: (sourceId: string) =>
+    nip.callTool('trigger_nip_acquisition', { source_id: sourceId }).then((value) => fromTransport<NipAcquisitionSubmission>(value)),
+  listAcquisitionJobs: (sourceId?: string, limit = 25) =>
+    nip.callTool('list_acquisition_jobs', { source_id: sourceId, limit }).then((value) => fromTransport<NipAcquisitionJob[]>(value)),
   createSource: (args: { sourceId: string; kind: NipSourceKind; displayName: string; locator?: string | null; rightsStatement: string; userConfirmedRights: boolean; topics?: string[]; pollIntervalMinutes?: number; perScanLimit?: number; notes?: string }) =>
     nip.callTool('create_source', {
       source_id: args.sourceId,
