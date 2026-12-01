@@ -15,6 +15,13 @@ function messageOf(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason)
 }
 
+function sourceEligibilityReason(source: NipSource): string | null {
+  if (source.state !== 'active') return `source is ${source.state}`
+  if (source.rights_status !== 'approved') return `rights are ${source.rights_status}`
+  if (!source.locator) return 'feed locator is missing'
+  return null
+}
+
 export function AcquisitionBindingsDiagnostics({ sources = [], siteInventory = [] }: { sources?: NipSource[]; siteInventory?: ScraperSiteInventory[] }) {
   const [bindings, setBindings] = useState<NipAcquisitionSourceBinding[] | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -54,7 +61,8 @@ export function AcquisitionBindingsDiagnostics({ sources = [], siteInventory = [
   }, [])
 
   const candidateSites = siteInventory.filter((site) => site.kind === 'podcast' && site.enabled)
-  const candidateSources = sources.filter((source) => source.kind === 'podcast' && source.state === 'active' && source.rights_status === 'approved' && Boolean(source.locator))
+  const podcastSources = sources.filter((source) => source.kind === 'podcast')
+  const candidateSources = podcastSources.filter((source) => sourceEligibilityReason(source) === null)
   const selectedSite = candidateSites.find((site) => site.site_id === workerSiteId)
   const selectedSource = candidateSources.find((source) => source.source_id === sourceId)
   const canReview = Boolean(reviewedBy.trim() && confirmed && selectedSite && selectedSource)
@@ -110,13 +118,14 @@ export function AcquisitionBindingsDiagnostics({ sources = [], siteInventory = [
         <h3 className="text-xs font-semibold text-main">Review a source ↔ worker profile binding</h3>
         <p className="text-[10px] text-muted">Only enabled podcast profiles and active, rights-approved NIP podcast sources are offered. NIP re-validates kind, canonical feed URL, rights and profile state before saving.</p>
         <label className="block text-[10px] text-muted">Worker profile<select className="mt-1 w-full" aria-label="Worker profile" value={workerSiteId} onChange={(event) => setWorkerSiteId(event.target.value)} data-testid="binding-worker-select"><option value="">Select an enabled podcast profile…</option>{candidateSites.map((site) => <option key={site.site_id} value={site.site_id}>{site.display_name} · {site.site_id}</option>)}</select></label>
-        <label className="block text-[10px] text-muted">NIP source<select className="mt-1 w-full" aria-label="NIP source" value={sourceId} onChange={(event) => setSourceId(event.target.value)} data-testid="binding-source-select"><option value="">Select an active, approved podcast source…</option>{candidateSources.map((source) => <option key={source.source_id} value={source.source_id}>{source.display_name} · {source.source_id}</option>)}</select></label>
+        <label className="block text-[10px] text-muted">NIP source<select className="mt-1 w-full" aria-label="NIP source" value={sourceId} onChange={(event) => setSourceId(event.target.value)} data-testid="binding-source-select"><option value="">{podcastSources.length ? 'Select an eligible podcast source…' : 'No podcast sources registered'}</option>{podcastSources.map((source) => { const reason = sourceEligibilityReason(source); return <option key={source.source_id} value={source.source_id} disabled={Boolean(reason)}>{source.display_name} · {source.source_id}{reason ? ` — unavailable: ${reason}` : ''}</option> })}</select></label>
+        {!candidateSources.length ? <p className="text-[10px] text-muted" data-testid="binding-source-eligibility">{podcastSources.length ? <>Podcast sources are listed but cannot be bound until active, approved for rights, and supplied with a feed locator. Edit or resume the source as needed; NIP intentionally does not infer or override rights.</> : <>No NIP podcast source exists yet. Add one in Sources with its feed URL and rights confirmation, then return here.</>}</p> : null}
         {selectedSite || selectedSource ? <div className="rounded bg-muted/10 p-2 text-[10px] text-main" data-testid="binding-review-summary"><div>Worker feed: <code className="break-all">{selectedSite?.feed_url || 'not selected'}</code></div><div className="mt-1">NIP locator: <code className="break-all">{selectedSource?.locator || 'not selected'}</code></div></div> : null}
         <label className="block text-[10px] text-muted">Reviewed by<input className="mt-1 w-full" aria-label="Reviewed by" autoComplete="name" value={reviewedBy} onChange={(event) => setReviewedBy(event.target.value)} placeholder="Your name or email" data-testid="binding-reviewed-by" /></label>
         <label className="block text-[10px] text-muted">Review note (optional)<input className="mt-1 w-full" aria-label="Review note" value={reviewNote} onChange={(event) => setReviewNote(event.target.value)} placeholder="Why this mapping is correct" data-testid="binding-review-note" /></label>
         <label className="flex items-start gap-2 text-[10px] text-muted"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} data-testid="binding-confirm" /><span>I checked that these are the same source and that NIP has approved rights to acquire it.</span></label>
         <Button type="submit" size="sm" disabled={!canReview || Boolean(busyProfile)} data-testid="binding-submit">{busyProfile === workerSiteId ? 'Saving…' : 'Review and bind'}</Button>
-        {!candidateSites.length || !candidateSources.length ? <p className="text-[10px] text-muted" data-testid="binding-no-candidates">To bind, NIP needs an enabled podcast worker profile and an active, rights-approved NIP podcast source.</p> : null}
+        {!candidateSites.length ? <p className="text-[10px] text-muted" data-testid="binding-no-worker-candidates">No enabled podcast worker profile was reported. Enable a podcast site in the worker YAML, then refresh the inventory.</p> : null}
       </form>
       {bindings?.length ? (
         <div className="mt-2 overflow-x-auto">

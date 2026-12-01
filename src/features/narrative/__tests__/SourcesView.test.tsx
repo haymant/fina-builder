@@ -72,6 +72,18 @@ describe('SourcesView (NIP authority)', () => {
     expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy()
   })
 
+  it('keeps Edit beside the source name and truncates long table values with hover titles', async () => {
+    await renderView()
+    const table = screen.getByTestId('sources-table-podcast')
+    expect(table.className).toContain('narrative-table-fixed')
+    const edit = screen.getByTestId('source-edit-ttu-podcast')
+    expect(edit.parentElement?.parentElement?.title).toContain('TTU Podcast')
+    expect(screen.getByTestId('source-table-row-ttu-podcast').querySelector('[title="https://example.com/feed.xml"]')).toBeTruthy()
+    const workerFeed = screen.getByText('https://example.com/feed.xml', { selector: 'td' })
+    expect(workerFeed.getAttribute('title')).toBe('https://example.com/feed.xml')
+    expect(screen.getByTestId('scraper-site-inventory').className).toContain('narrative-worker-table')
+  })
+
   it('search filters rows and the Errors filter finds the failing NIP subscription', async () => {
     await renderView()
     fireEvent.change(screen.getByTestId('sources-search'), { target: { value: 'alpaca' } })

@@ -208,8 +208,8 @@ export function SourcesView({
             </button>
             {collapsedGroups.has(group.id) ? null : (
               <div className="mt-2 overflow-x-auto">
-                <table className="narrative-table" data-testid={`sources-table-${group.id}`}>
-                  <thead><tr><th aria-label="Select" /><th aria-label="Favourite" /><th>Name</th><th>Kind</th><th>Product authority</th><th>NIP state</th><th>NIP subscription health</th><th>NIP events</th><th>NIP episodes</th><th>Last checked</th><th>Next poll</th><th>Poll interval</th><th>Per-scan</th><th>Topics</th><th>Actions</th></tr></thead>
+                <table className="narrative-table narrative-table-fixed narrative-source-table" data-testid={`sources-table-${group.id}`}>
+                  <thead><tr><th aria-label="Select" /><th aria-label="Favourite" /><th>Name</th><th>Kind</th><th>Product authority</th><th>NIP state</th><th>NIP subscription health</th><th>NIP events</th><th>NIP episodes</th><th>Last checked</th><th>Next poll</th><th>Poll interval</th><th>Per-scan</th><th>Topics</th></tr></thead>
                   <tbody>
                     {group.rows.map((source) => {
                       const subscription = subscriptionBySource.get(source.source_id)
@@ -221,19 +221,18 @@ export function SourcesView({
                         <tr key={source.source_id} data-testid={`source-table-row-${source.source_id}`} data-source-origin={ownership.persistedOrigin} data-native-reference={JSON.stringify(ownership.reference)} onClick={() => openSourceEditor(source.source_id)} className="cursor-pointer">
                           <td onClick={(event) => event.stopPropagation()}><input type="checkbox" aria-label={`Select ${source.display_name}`} checked={selected.has(source.source_id)} onChange={() => toggleSelected(source.source_id)} data-testid={`source-select-${source.source_id}`} /></td>
                           <td onClick={(event) => event.stopPropagation()}><button type="button" aria-label={`Favourite ${source.display_name}`} aria-pressed={favourites.has(source.source_id)} onClick={() => toggleFavourite(source.source_id)} data-testid={`source-favourite-${source.source_id}`}><Star size={13} fill={favourites.has(source.source_id) ? 'currentColor' : 'none'} /></button></td>
-                          <td><strong className="text-xs text-main">{source.display_name}</strong><span className="block max-w-44 truncate text-[10px] text-muted" title={source.locator ?? undefined}>{source.locator ?? 'No locator'}</span></td>
-                          <td>{kindLabel(source.kind)}</td>
-                          <td><span className="narrative-chip" data-owner={ownership.owner} data-testid={`source-managed-by-${source.source_id}`}>NIP</span></td>
-                          <td><span className="narrative-chip" data-testid={`source-state-${source.source_id}`}>{source.state}</span></td>
-                          <td className={subscription?.last_error_code ? 'text-red-600' : undefined}>{health}</td>
-                          <td>{source.event_count}</td>
-                          <td>{source.episode_count}</td>
-                          <td>{formatDate(subscription?.last_checked_at)}</td>
-                          <td>{formatDate(subscription?.next_poll_at)}</td>
-                          <td>{source.poll_interval_minutes} min</td>
-                          <td>{source.per_scan_limit}/scan</td>
-                          <td>{source.topics.join(' · ') || '—'}</td>
-                          <td onClick={(event) => event.stopPropagation()}><Button size="sm" variant="outline" onClick={() => openSourceEditor(source.source_id)} aria-label={`Edit ${source.display_name}`} data-testid={`source-edit-${source.source_id}`}>Edit</Button></td>
+                          <td title={`${source.display_name} · ${source.locator ?? 'No locator'}`}><div className="flex min-w-0 items-start gap-2"><div className="min-w-0 flex-1"><strong className="block truncate text-xs text-main">{source.display_name}</strong><span className="block truncate text-[10px] text-muted" title={source.locator ?? 'No locator'}>{source.locator ?? 'No locator'}</span></div><Button className="shrink-0" size="sm" variant="outline" onClick={(event) => { event.stopPropagation(); openSourceEditor(source.source_id) }} aria-label={`Edit ${source.display_name}`} data-testid={`source-edit-${source.source_id}`}>Edit</Button></div></td>
+                          <td title={kindLabel(source.kind)}>{kindLabel(source.kind)}</td>
+                          <td title="NIP"><span className="narrative-chip" data-owner={ownership.owner} data-testid={`source-managed-by-${source.source_id}`}>NIP</span></td>
+                          <td title={source.state}><span className="narrative-chip" data-testid={`source-state-${source.source_id}`}>{source.state}</span></td>
+                          <td title={health} className={subscription?.last_error_code ? 'text-red-600' : undefined}>{health}</td>
+                          <td title={String(source.event_count)}>{source.event_count}</td>
+                          <td title={String(source.episode_count)}>{source.episode_count}</td>
+                          <td title={formatDate(subscription?.last_checked_at)}>{formatDate(subscription?.last_checked_at)}</td>
+                          <td title={formatDate(subscription?.next_poll_at)}>{formatDate(subscription?.next_poll_at)}</td>
+                          <td title={`${source.poll_interval_minutes} min`}>{source.poll_interval_minutes} min</td>
+                          <td title={`${source.per_scan_limit}/scan`}>{source.per_scan_limit}/scan</td>
+                          <td title={source.topics.join(' · ') || '—'}>{source.topics.join(' · ') || '—'}</td>
                         </tr>
                       )
                     })}
@@ -249,19 +248,19 @@ export function SourcesView({
         <p className="text-[10px] text-muted">Read-only compatibility inventory from the acquisition worker, including disabled profiles. To edit a worker site YAML, use the worker-owned file at <code>{storage?.lake_dir ? `${storage.lake_dir.replace(/[\\/]+$/, '')}/_config/sites/<site-id>.yaml` : '$NIP_LAKE_DIR/_config/sites/<site-id>.yaml'}</code> outside this dashboard, then reload/restart the worker and refresh its inventory. This dashboard intentionally does not write YAML. YAML does not create a NIP source or grant rights; review an explicit binding above to authorize acquisition.</p>
         {siteInventory.length ? (
           <div className="mt-2 overflow-x-auto">
-            <table className="narrative-table" data-testid="scraper-site-inventory">
+            <table className="narrative-table narrative-table-fixed narrative-worker-table" data-testid="scraper-site-inventory">
               <thead><tr><th>Site</th><th>Kind</th><th>State</th><th>Interval</th><th>Feed URL</th><th>Source seed</th><th>Schedule seed</th><th>Credentials</th></tr></thead>
               <tbody>
                 {siteInventory.map((site) => (
                   <tr key={site.site_id} data-testid={`scraper-inventory-row-${site.site_id}`}>
-                    <td><strong className="text-xs text-main">{site.display_name}</strong><span className="block text-[10px] text-muted">{site.site_id}</span></td>
-                    <td>{site.kind}</td>
-                    <td><span className="narrative-chip" data-testid={`scraper-inventory-enabled-${site.site_id}`}>{site.enabled ? 'enabled' : 'disabled'}</span></td>
-                    <td>{site.poll_interval_min} min</td>
-                    <td className="max-w-56 break-all">{site.feed_url || '—'}</td>
-                    <td>{inventoryStatus(site.source_seed_status)}</td>
-                    <td>{inventoryStatus(site.schedule_seed_status)}</td>
-                    <td>{inventoryStatus(site.credential_status)}</td>
+                    <td title={`${site.display_name} · ${site.site_id}`}><strong className="block truncate text-xs text-main">{site.display_name}</strong><span className="block truncate text-[10px] text-muted">{site.site_id}</span></td>
+                    <td title={site.kind}>{site.kind}</td>
+                    <td title={site.enabled ? 'enabled' : 'disabled'}><span className="narrative-chip" data-testid={`scraper-inventory-enabled-${site.site_id}`}>{site.enabled ? 'enabled' : 'disabled'}</span></td>
+                    <td title={`${site.poll_interval_min} min`}>{site.poll_interval_min} min</td>
+                    <td title={site.feed_url || '—'}>{site.feed_url || '—'}</td>
+                    <td title={inventoryStatus(site.source_seed_status)}>{inventoryStatus(site.source_seed_status)}</td>
+                    <td title={inventoryStatus(site.schedule_seed_status)}>{inventoryStatus(site.schedule_seed_status)}</td>
+                    <td title={inventoryStatus(site.credential_status)}>{inventoryStatus(site.credential_status)}</td>
                   </tr>
                 ))}
               </tbody>

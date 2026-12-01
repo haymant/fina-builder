@@ -60,4 +60,18 @@ describe('AcquisitionBindingsDiagnostics', () => {
     fireEvent.click(screen.getByTestId('binding-submit'))
     await waitFor(() => expect(narrativeApiMock.bindAcquisitionSource).toHaveBeenCalledWith({ workerSiteId: 'profile-a', sourceId: 'source-a', reviewedBy: 'reviewer@example.test', reviewNote: undefined }))
   })
+
+  it('explains why podcast sources are absent from eligible binding choices without weakening eligibility', async () => {
+    narrativeApiMock.listAcquisitionSourceBindings.mockResolvedValue([])
+    const base: NipSource = { source_id: 'paused-source', kind: 'podcast', display_name: 'Paused Show', locator: 'https://paused.test/feed.xml', rights_status: 'approved', rights_statement: 'Approved access', topics: [], state: 'paused', poll_interval_minutes: 30, per_scan_limit: 3, notes: null, created_at: '2026-11-20T00:00:00Z', updated_at: '2026-11-20T00:00:00Z', event_count: 0, episode_count: 0 }
+    const unapproved: NipSource = { ...base, source_id: 'rights-source', display_name: 'Rights Pending', state: 'active', rights_status: 'pending' }
+    render(<AcquisitionBindingsDiagnostics sources={[base, unapproved]} />)
+    const sourceSelect = await screen.findByTestId('binding-source-select') as HTMLSelectElement
+    expect(sourceSelect.options[1].textContent).toContain('source is paused')
+    expect(sourceSelect.options[1].disabled).toBe(true)
+    expect(sourceSelect.options[2].textContent).toContain('rights are pending')
+    expect(sourceSelect.options[2].disabled).toBe(true)
+    expect(screen.getByTestId('binding-source-eligibility').textContent).toContain('active, approved for rights')
+    expect(screen.getByTestId('binding-submit').hasAttribute('disabled')).toBe(true)
+  })
 })
