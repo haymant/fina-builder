@@ -2,7 +2,7 @@
 
 ## Goal
 
-Restore NIP's proven end-to-end UI workflows (item-by-item podcast acquisition, high-volume sync, transcription, entity/claim generation, graph and thesis workflows) while adding fina-scraper's explicit site/source configuration and the entity, narrative, sentiment, and research features needed for hypothesis generation and algorithmic trading. The destination is a real backend consolidation: one `fina-scraper` sidecar, one canonical store, one schema, one set of domain APIs, and one MCP catalog over stdio and Streamable HTTP. This must not be a facade that routes calls to two independently owned backends or stores.
+Completely overhaul/revamp the product around NIP's proven capabilities and fina-scraper's explicit site/source configuration and acquisition strengths. Preserve NIP's useful behavior—item-by-item podcast acquisition, high-volume sync, transcription, entity/claim generation, graph and thesis workflows—while making entity, narrative, sentiment, feature engineering, hypothesis generation, and algorithmic-trading research first-class. Redesign the backend, data model, MCP/API contract, runtime, and user journey together; do not keep patching the split architecture with more adapters. The destination is one `fina-scraper` sidecar, one canonical store, one schema, one API, and one MCP catalog over stdio and Streamable HTTP.
 
 The NIP workflows and their existing data semantics are the baseline to restore, not replace. Consolidate source/profile configuration, observations, transcripts, entities, claims, narratives, sentiment, schedules, jobs, and provenance into one versioned canonical schema and store. Retain historical distinctions as typed fields/relations and provenance—not as parallel domain stores with competing authorities. The exact canonical storage engine/schema must be selected from the current implementations before moving records. Existing data must be inventoried and preserved; any required migration must be explicit, dry-run-first, validated, checkpointed, and idempotent. Do not automatically replay or re-acquire the user's existing podcast history.
 
@@ -28,14 +28,14 @@ Create one `fina-scraper` executable that owns all application behavior and the 
 - `store::*`: one canonical schema, migrations, transactions, indexes, and query contracts for every module.
 - `host::*`: the single MCP catalog, stdio/Streamable HTTP, one Tauri lifecycle/IPC, configuration resolution, health/readiness, logs, and job supervision.
 
-The final build must produce and package one `fina-scraper` binary. Re-home or refactor NIP behavior and storage into reusable modules consumed by it, and absorb the useful scraper profile/acquisition/analysis behavior into those same contracts. Choose one canonical schema and store; do not merely wrap old NIP and scraper tool handlers or keep both persistence systems behind adapters. During migration, a compatibility launcher/API may exist temporarily, but it must delegate to the new implementation and must not independently own data or business logic. Remove the old NIP binary, duplicate schema/store, build/package entries, and runtime ownership only after the restored workflows and migration acceptance tests pass. Never delete existing user data; never automatically replay/re-acquire history.
+The final build must produce and package one `fina-scraper` binary. Re-home or refactor NIP behavior and storage into reusable modules consumed by it, and absorb the useful scraper profile/acquisition/analysis behavior into those same contracts. Choose one canonical schema and store; do not merely wrap old NIP and scraper tool handlers or keep both persistence systems behind adapters. Avoid a long-lived compatibility sidecar/API; if a temporary cutover shim is required, it must delegate to the new implementation/store and be removed as part of the cutover. Remove the old NIP binary, duplicate schema/store, build/package entries, and runtime ownership only after the Playwright journey passes. Never delete existing user data; never automatically replay/re-acquire history.
 
 ### 2. One MCP catalog and transport contract
 
 Expose one stable namespaced catalog over both `stdio` and `streamable-http`:
 
 - Preserve scraper and NIP operation identity with explicit prefixes/namespaces so names such as `list_transcripts`, `query_claims`, and profile tools cannot collide.
-- Keep compatibility aliases for current clients during migration; advertise aliases as deprecated and test that they return equivalent typed results.
+- Define a clean, versioned catalog for the revamped product. Preserve an old operation only when it is part of the desired user capability, not merely to keep the old API shape; any cutover shim must be temporary and must call the new implementation/store.
 - Add `service_capabilities`/health output that identifies supported tool namespaces, versions, storage readiness, profile schema version, and configured optional capabilities (ASR, local LLM, embeddings, video).
 - Every mutation has a typed input, bounded size, validation, explicit conflict/error codes, and idempotency behavior where applicable. Writes that can overwrite configuration use revision hashes. Destructive operations require an explicit confirmation field and exact target ID.
 - Both transports use the same handlers and schemas; stdio logs only to stderr. Streamable HTTP binds loopback by default, uses strict host/origin policy, and does not expose arbitrary filesystem paths or secrets.
@@ -51,78 +51,81 @@ The canonical editor contract is a complete versioned site/source configuration 
 - `delete_site_profile(site_id, expected_revision, confirm)` refuses deletion while a run is active or references are unresolved; deletion is reversible through a managed backup/archive.
 - A site ID is stable identity, not an inline-editable value. Changing it is a clone/create + explicit migration operation because runs, schedules, state, and bindings reference it.
 - UI sections cover identity/general, discovery, politeness, extraction strategy/order and selectors, transcript/ASR, NLP, Alpaca, bars, and EDGAR. An advanced JSON editor is acceptable as a complete fallback, but it must share server-side validation, show a diff, and never silently drop unknown fields.
-- Never show or store API credentials in profile YAML. Credential presence is represented as a status; secret configuration remains host-owned.
+- Never show or store API credentials in source/site configuration. Credential presence is represented as a status; secret configuration remains host-owned.
 
 ### 4. NIP UI as a native client
 
-Create a single typed `finaApi` transport and route the NIP dashboard through it. Keep compatibility exports for existing `narrativeApi` and `scraperApi` callers during migration, but make them thin domain namespaces over the same transport.
+Create one clean, typed `finaApi` contract and route all dashboard features through it. Replace the current `narrativeApi`/`scraperApi` split as part of the overhaul; temporary adapters may ease implementation sequencing but are not part of the delivered architecture.
+
+The primary user journey is deliberately short and has no separate “map scraper source into NIP” workflow:
+
+1. Create/edit/archive a source/site profile in one unified catalog. Source identity, acquisition settings, rights/consent metadata (when applicable), and extraction/transcript strategy are visible together.
+2. Create/edit/enable/disable/delete a scheduled worker, select one or more source/site profiles, configure cadence and acquisition limits, and trigger it now when needed. Show per-site progress and diagnostics without making unrelated rows appear to run.
+3. From acquired events, build narrative features in the dashboard: transcription where needed, entities, sentiment, Radar, timeline, graph, claims, hypotheses, and reusable feature sets. Show readiness, provenance, progress, and actionable errors at each stage.
+4. Use those features in the R&D dashboard to run reproducible experiments, feature ablations, and A/B comparisons; report dataset/time range, feature versions, metrics, and artifacts so results can be inspected and repeated.
+
+Rights and provider consent requirements remain enforced, but must be handled as part of source setup or the relevant operation, not as a separate NIP mapping journey. Existing NIP workflows should be reached through this simpler path, not hidden behind compatibility pages.
 
 Expose the unified service's capabilities in native dashboard flows:
 
-- Sources: NIP source CRUD/lifecycle/rights and worker binding alongside complete scraper profile CRUD, clone, validation, and revision conflict handling.
-- Schedules: create/edit/enable/disable/delete schedules, run now, backload with dry-run and explicit execution, current run status, per-site errors and next-run visibility.
-- Evidence/episodes: scraper-native transcript discovery, local ASR jobs, NIP event ingestion, exact source/event navigation, extraction provenance, and job diagnostics.
-- Entities/Radar/Graph/Claims/Theses: query projections, see readiness and source tiers, trigger supported rebuild/extraction jobs, and retain NIP's review/gating rules.
+- Source/site catalog: unified CRUD, bulk import/create/edit/archive, clone, validation, revision conflict handling, and explicit native-transcript/ASR strategy.
+- Scheduled workers: create/edit/enable/disable/delete, select profiles, configure cadence, run now, monitor per-profile outcomes, and inspect next-run/errors. No extra source-to-NIP mapping step.
+- Evidence/episodes: event navigation, transcript discovery, local ASR only when needed, extraction provenance, and per-item/batch diagnostics.
+- Narrative feature building: entities, sentiment, Radar, timeline, graph, claims, hypotheses, and reusable/engineered features with version/readiness status and source provenance.
+- R&D: select a time-bounded dataset and feature set; run a baseline experiment, ablations and A/B comparisons; inspect metrics, artifacts, and reproducibility metadata. The E2E path uses simulation/paper research only, never live orders.
 - Advanced operations: expose the remaining supported scraper and NIP MCP tools through a schema-driven tool catalog rather than hiding backend features that have no dedicated page yet. Tool execution must show the schema/inputs, confirmation requirements, result, and structured errors.
 
 Immutable means append-only evidence/history where the data model requires it; it does not mean configuration is hidden or uneditable. NIP evidence, review audit, and versioned theses remain governed by existing immutability/gating rules.
 
-### 5. Runtime and compatibility migration
+### 5. Rebuild and cutover strategy
 
-1. Extract NIP runtime/MCP construction into reusable library modules and make the existing NIP command/server a compatibility adapter, not a second long-term runtime.
-2. Integrate those NIP modules into the `fina-scraper` executable and expose one unified catalog. Start/stop this binary once in Tauri; route RIGA and the Narrative UI through it. Retain the old NIP URL/command only as a temporary compatibility adapter if needed.
-3. Support both stdio and Streamable HTTP through the same host/config/store initialization. Add one `runtime:prepare` build path that builds/packages only the unified product sidecar; remove `nip-engine` binary packaging and startup after compatibility tests pass.
-4. Switch dashboard calls to the unified transport; deprecate the separate NIP and scraper transport implementations, then remove them only after desktop, dev HTTP, packaged, and stdio integrations pass.
-5. Do not migrate or replay existing lake rows automatically. Provide explicit, dry-run-first import/replay operations with idempotency, checkpoints, and visible batch limits.
+1. Treat this as a vertical product rebuild: first settle the unified entities, journeys, canonical schema/store, and MCP/API contract; then implement the end-to-end slices against that target rather than extending the current dual-server bridge.
+2. Reuse NIP algorithms/domain logic where sound, but rework its server/runtime and UI integration so it is native to the single `fina-scraper` executable. Rework scraper features into the same schema, service layer, and UI; do not preserve duplicate stores/APIs for compatibility.
+3. Build one binary and one Tauri/development/package lifecycle. Stdio and Streamable HTTP are two transports for the same handlers/store, not separate services. Remove the current dual dispatch and stop starting/packaging `nip-engine` at cutover.
+4. Replace the current source→worker→mapping journey with the unified source/site CRUD → scheduled worker CRUD/acquisition → narrative feature building → R&D experiment flow. Retire obsolete screens/APIs rather than indefinitely maintaining parallel flows.
+5. Preserve existing user data. Do not automatically replay or re-acquire history. If schema conversion is needed, build an explicit dry-run-first, checkpointed, idempotent migration/export-import utility and test it on copied fixtures before offering it against user data.
 
 ## Security, reliability, and data rules
 
-- NIP rights confirmation and remote-provider consent remain mandatory. Scraper profile edits do not create NIP source approvals or worker bindings.
+- Applicable rights confirmation and remote-provider consent remain mandatory and are integrated into source setup or operation execution; no separate source-to-NIP mapping ceremony is introduced.
 - Validate full profiles with strict unknown-field rejection and existing domain constraints; additionally bound document size, lists, selector lengths, URLs, numeric ranges, and resource-consuming ASR settings.
 - Use optimistic concurrency (revision hash), database transactions/auditable revisions, and recovery tests. If YAML import/export is offered, never follow or overwrite a symlinked file.
 - Single-run locks and single-writer rules remain enforced. Job IDs and idempotency keys are stable across retry; active jobs and last errors are queryable.
-- Separate scraper worker output limits from NIP ingestion acceptance limits. Responses report total discovered, returned, accepted, truncated, and replayable counts separately.
+- Report discovery, acquisition, transcript, feature-build, returned, accepted, and truncated counts distinctly, without presenting response caps as ingestion limits or silently replaying already processed items.
 - Keep storage paths host-controlled. MCP callers cannot select arbitrary paths, executables, environment variables, or lake directories.
 
 ## Testing plan and acceptance criteria
 
-### Unit and contract tests
+### Targeted contracts
 
-- Full `SiteConfig` JSON/YAML round trips for every `SiteKind`, optional blocks, defaults, and unknown-field rejection.
-- Validation errors include stable field paths and do not write files.
-- Profile create/read/update/delete, revision conflict, ID immutability, malformed config, symlink refusal, backup recovery, atomic-write failure, and concurrent save behavior.
-- MCP tool list includes all scraper and NIP namespaces exactly once; compatibility aliases match; every tool accepts valid schema examples and rejects unknown fields/invalid bounds.
+- Full canonical source/site schema round trips for every supported site kind, optional blocks, defaults, and unknown-field rejection; test YAML round trips only if explicit import/export compatibility remains supported.
+- Validation errors include stable field paths and do not mutate the canonical store.
+- Profile create/read/update/archive, revision conflict, ID immutability, malformed config, transaction rollback, revision recovery, and concurrent-save behavior.
+- Unified MCP tool list contains each new operation exactly once; every tool accepts valid schema examples and rejects unknown fields/invalid bounds.
 - stdio JSON-RPC stdout remains clean; Streamable HTTP initialize/list/call/session behavior is correct; both transports return equivalent results.
 - Job lock, cancellation, retry/idempotency, max_items/truncation and no-implicit-replay behavior.
 
-### Integration tests
+These checks support the end-to-end flow; they are not a substitute for the Playwright acceptance path below or a separate broad regression-suite project.
 
-- Start the unified service against a temporary lake and fixture RSS/HTML/podcast endpoints.
-- Create/edit/validate a full worker profile, run it, observe a run ID/result, query its evidence, and verify transcript selector → HTML-to-Markdown normalization → ASR fallback order/provenance.
-- Create a NIP source, explicitly approve rights, bind it to the worker, manually run acquisition, poll the job, and verify source/event provenance, claims/entities and no duplicate ingestion.
-- Verify failed schedules/runs show their actual worker diagnostics; disabled unrelated profiles do not inflate site-scoped skip counts.
-- Confirm every module reads/writes through the one canonical store and schema; compatibility routes do not create a parallel store or duplicate records.
-- Exercise desktop startup/shutdown, sidecar packaging, RIGA registration, and dev proxy routing against the unified endpoint.
+### Playwright end-to-end acceptance (primary)
 
-### UI tests
+The Playwright journey is the main proof of product behavior. Run it in a disposable unified store with deterministic fixture websites, RSS/audio/transcript content, and a simulation-only R&D dataset. It must exercise the actual dashboard and one unified sidecar—not mocked API calls or a facade over two live backends.
 
-- Complete profile editor for every site kind, advanced JSON round-trip, schema diagnostics, unsaved-change warning, revision conflict reload, and confirmation before archive/delete.
-- Source prefill/binding/rights flow, schedule CRUD/manual run/backload dry-run, run-progress/error panels, transcript/ASR controls, event navigation, and entity/graph rebuild prerequisites.
-- MCP tool catalog groups and edits all non-destructive input fields, warns/asks for explicit confirmation on destructive/high-impact mutations, and renders structured errors/results.
-
-### End-to-end acceptance
-
-- One command launches one `fina-scraper` backend for both development and packaged desktop; the NIP UI and RIGA use one endpoint/transport.
-- `fina-scraper mcp --transport stdio` and `fina-scraper mcp --transport streamable-http` expose the same unified NIP + scraper tool catalog, with no `nip-engine` process required.
-- From the NIP UI: create/edit a worker profile; validate and save; create/approve/bind an NIP source; run now; observe job outcomes; inspect the original event and transcript; query entities/claims/graph; and edit schedules without a second backend endpoint.
-- Existing run/evidence artifacts are preserved. No user data is automatically replayed during the migration.
+1. Create, read, update, and archive/delete a single source/site through the UI; verify edits persist, revisions/errors are understandable, and relevant profile settings (selectors, native transcript, ASR fallback, cadence constraints) are reflected in acquisition.
+2. Use the bulk workflow to create/import 30–50 distinct site profiles in one operation. Validate before commit, report row-level errors/duplicates, confirm all successful records in the table via search/filter/pagination, then bulk-edit/disable/archive a selected subset and verify the remaining records are unchanged.
+3. Create and CRUD scheduled workers that target selected profiles; schedule fixture-backed acquisitions, trigger a worker immediately, observe queued/running/complete/partial/failed status and per-site diagnostics, and verify only the selected worker/profile controls show running state.
+4. Verify acquired events link to their exact source and original item. Use native transcripts when present; otherwise start local transcription, observe its job/result, and ensure the UI does not attempt duplicate feed acquisition.
+5. Build the narrative features from those events through UI actions: entities and sentiment, Radar, timeline, graph, claims, hypotheses, and engineered feature sets. Verify progress/errors, provenance back to events, persisted result counts, and that refreshing/navigating does not lose the results.
+6. Open the R&D dashboard, select the generated features and a bounded fixture dataset/time range, run a baseline experiment, run feature ablation(s) and an A/B comparison, and assert runs, metrics, feature versions, and artifacts are inspectable and reproducible. Keep this flow simulation/paper-only; never submit live orders.
+7. Assert the desktop/dev runtime starts one `fina-scraper` sidecar, every UI operation reaches the one canonical schema/store, and there is no required `nip-engine` process or cross-backend source mapping.
+8. Keep data safety explicit: tests use disposable fixtures; they must not replay, migrate, overwrite, or re-acquire the user's existing history.
 
 ## Implementation sequence
 
-1. Establish a baseline of the last known-good NIP UI flows and backend contracts from git history. Add regression coverage for one-item acquisition, high-volume sync, job progress, transcription, extraction, entity/claim generation, graph/thesis visibility, and schedule execution before changing ownership.
-2. Inventory both schemas, stores, IDs, indexes, retention, and provenance. Design one canonical schema/store and a data-preservation/migration plan; do not auto-import, replay, or re-acquire existing data. Keep source/profile edits separate from rights approval and acquired evidence.
-3. Refactor NIP domain services, handlers, and storage into reusable modules and restore them as the working baseline. Integrate scraper profile/discovery/acquisition behavior into these modules instead of maintaining a second business-logic stack. Implement an explicit, dry-run-first migration only if existing records truly need conversion.
-4. Build one `fina-scraper` runtime/MCP host with one set of handlers/schemas, one canonical store, and equivalent stdio/Streamable HTTP transports. Add contract tests before switching UI calls. The current IPC bridge is temporary; remove dual dispatch once this host is ready.
-5. Make Tauri and development/package scripts start only that sidecar. Route the Narrative UI and RIGA through its API. Keep compatibility aliases temporarily, but make them call the same implementation/store.
-6. Restore and verify the NIP end-to-end UI first, then expose editable site configuration and add scraper-driven entities, narratives, sentiment, and trading research features. Add schedule/profile CRUD and advanced tools without regressing existing acquisition/transcription flows.
-7. Run migration, contract, integration, desktop, frontend, dev HTTP, packaging, and end-to-end tests. Remove `nip-engine`, duplicate persistence/schema code, and obsolete sidecar startup only after all acceptance tests pass; report any migration risk without deleting user data.
+1. Inspect the last known-good NIP behavior and product lessons from history, then define the new information architecture and encode the requested complete journey as Playwright E2E acceptance. Do not spend this phase building a separate broad regression suite or trying to preserve every old UI/API shape.
+2. Inventory both schemas, stores, IDs, indexes, retention, and provenance. Design one canonical schema/store and a data-preservation/migration plan; do not auto-import, replay, or re-acquire existing data. Represent source configuration, applicable rights status, and acquired evidence as related but distinct records in the one schema; do not introduce a separate mapping/approval workflow unless a policy actually requires that specific action.
+3. Implement the new canonical schema/store and unified `fina-scraper` runtime/API, porting only the NIP and scraper capabilities that support the agreed product journey. The current IPC bridge is temporary scaffolding and must be replaced, not expanded.
+4. Rebuild the UI around source/site CRUD → worker/schedule CRUD → narrative feature building → R&D experiments. Include full site profiles, batch operations, per-site job status, conditional transcription, and reusable feature/experiment definitions.
+5. Cut over Tauri, development, packaging, and RIGA to start/use only the unified sidecar. Remove old split transports, old duplicated surfaces, and `nip-engine` startup/package outputs; do not retain compatibility aliases as a second product contract.
+6. Verify NIP's proven acquisition/transcription/analysis capabilities within the redesigned end-to-end flow, then extend entity, sentiment, Radar, timeline, graph, claims, hypotheses, and trading research features without reintroducing old mappings or backend boundaries.
+7. Run the Playwright end-to-end journey against the unified sidecar and disposable store, plus only the targeted contract/build checks needed to diagnose failures. Remove `nip-engine`, duplicate persistence/schema code, and obsolete sidecar startup only after the full journey—including downstream R&D ablation/A-B tests—passes; report migration risk without deleting user data.
