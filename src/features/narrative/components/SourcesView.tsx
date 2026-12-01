@@ -94,6 +94,7 @@ export function SourcesView({
     scraperSites: siteInventory,
     scraperInventoryKnown,
   })])), [sources, subscriptionBySource, scraperSchedules, siteInventory, scraperInventoryKnown])
+  const bindingCandidateSiteCount = siteInventory.filter((site) => site.kind === 'podcast' && site.enabled).length
   useEffect(() => { saveFavourites(favourites) }, [favourites])
 
   const filtered = useMemo(() => {
@@ -251,6 +252,7 @@ export function SourcesView({
       <AcquisitionBindingsDiagnostics sources={sources} siteInventory={siteInventory} />
       <PanelCard title="Scraper YAML site inventory" subtitle="Configuration inventory only · separate from NIP sources and recorded schedules" collapsible={false} bodyClassName="narrative-card-body">
         <p className="text-[10px] text-muted">Read-only compatibility inventory from the acquisition worker, including disabled profiles. To edit a worker site YAML, use the worker-owned file at <code>{storage?.lake_dir ? `${storage.lake_dir.replace(/[\\/]+$/, '')}/_config/sites/<site-id>.yaml` : '$NIP_LAKE_DIR/_config/sites/<site-id>.yaml'}</code> outside this dashboard, then reload/restart the worker and refresh its inventory. This dashboard intentionally does not write YAML. YAML does not create a NIP source or grant rights; review an explicit binding above to authorize acquisition.</p>
+        {(scraperInventoryKnown || siteInventory.length > 0) ? <p className="mt-1 text-[10px] text-muted" data-testid="worker-profile-eligibility">The binding selector offers {bindingCandidateSiteCount} of {siteInventory.length} YAML profiles: only enabled podcast profiles are eligible; disabled and other-kind profiles remain visible below but cannot be bound to a podcast source.</p> : null}
         {siteInventory.length ? (
           <div className="mt-2 overflow-x-auto">
             <table className="narrative-table narrative-table-fixed narrative-worker-table" data-testid="scraper-site-inventory">
@@ -277,7 +279,7 @@ export function SourcesView({
         <div className="narrative-dialog-backdrop" data-testid="add-source-dialog" onMouseDown={() => setAddOpen(false)}>
           <div className="narrative-dialog" role="dialog" aria-modal="true" aria-label="Add a source" onMouseDown={(event) => event.stopPropagation()}>
             <div className="narrative-dialog-body">
-              <AddSourceForm onSubmitted={async () => { await onChanged(); setAddOpen(false) }} />
+              <AddSourceForm scraperSites={siteInventory} onSubmitted={async () => { await onChanged(); setAddOpen(false) }} />
               <Button variant="ghost" size="sm" onClick={() => setAddOpen(false)}>Close</Button>
             </div>
           </div>

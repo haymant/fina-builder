@@ -125,6 +125,7 @@ describe('SourcesView (NIP authority)', () => {
     expect(screen.getByTestId('scraper-inventory-row-alpaca-news').textContent).toContain('recorded')
     expect(screen.getByTestId('scraper-inventory-row-alpaca-news').textContent).toContain('not required')
     expect(screen.getByText(/Read-only compatibility inventory/i)).toBeTruthy()
+    expect(screen.getByTestId('worker-profile-eligibility').textContent).toContain('1 of 3 YAML profiles')
   })
 
   it('lists disabled inventory without implying it is a source or probeable', async () => {

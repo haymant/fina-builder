@@ -2,6 +2,10 @@ import { defineConfig, devices } from '@playwright/test'
 
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE
 const nipEnabled = process.env.PLAYWRIGHT_NIP === 'on'
+const nipHttpPort = process.env.NIP_E2E_HTTP_PORT ?? '8794'
+const tradeRepoPort = process.env.PLAYWRIGHT_TRADE_REPO_PORT ?? '8792'
+const nipFixturePort = process.env.NIP_FIXTURE_PORT ?? '8795'
+const nipBridgePort = process.env.NIP_BRIDGE_FIXTURE_PORT ?? '8796'
 const runLabel = (process.env.NIP_E2E_RUN_ID ?? process.env.PLAYWRIGHT_RUN_ID ?? 'adhoc').replace(/[^a-zA-Z0-9._-]/gu, '-').slice(0, 60)
 const tradeRepoRunId = `${runLabel}-${process.pid}-${Date.now()}`
 
@@ -40,44 +44,54 @@ export default defineConfig({
       url: 'http://127.0.0.1:4173',
       reuseExistingServer: !process.env.CI,
       timeout: 120_000,
+      env: {
+        VITE_NIP_UPSTREAM: `http://127.0.0.1:${nipHttpPort}`,
+        VITE_TRADE_REPO_UPSTREAM: `http://127.0.0.1:${tradeRepoPort}`,
+      },
     },
     {
       // The trade repository is a local Node MCP server, not a Rust engine. It is
       // deterministic and seeded, so the UI suite can rely on it without credentials.
       command: 'node scripts/trade-repo-mcp-http.mjs --reset --seed',
-      url: 'http://127.0.0.1:8792/health',
+      url: `http://127.0.0.1:${tradeRepoPort}/health`,
       reuseExistingServer: !process.env.CI,
       timeout: 60_000,
       env: {
         DATABASE_URL: `sqlite:playwright/.data/trade-repo-e2e/${tradeRepoRunId}.sqlite`,
-        TRADE_REPO_HTTP_PORT: '8792',
+        TRADE_REPO_HTTP_PORT: tradeRepoPort,
       },
     },
     ...(nipEnabled
       ? [
           {
             command: 'node scripts/nip-fixture-server.mjs',
-            url: 'http://127.0.0.1:8795/health',
+            url: `http://127.0.0.1:${nipFixturePort}/health`,
             reuseExistingServer: false,
             timeout: 60_000,
+            env: { NIP_FIXTURE_PORT: nipFixturePort },
           },
           {
             // Deterministic stand-in for the desktop host's loopback RIGA
             // provider bridge. It keeps the browser journey on the real NIP
             // consent/extraction path without contacting a public provider.
             command: 'node scripts/nip-provider-bridge-fixture.mjs',
-            url: 'http://127.0.0.1:8796/health',
+            url: `http://127.0.0.1:${nipBridgePort}/health`,
             reuseExistingServer: false,
             timeout: 60_000,
             env: {
               NIP_BRIDGE_FIXTURE_TOKEN: process.env.NIP_BRIDGE_FIXTURE_TOKEN ?? 'nip-e2e-bridge-token',
+              NIP_BRIDGE_FIXTURE_PORT: nipBridgePort,
             },
           },
           {
             command: 'node scripts/start-nip-e2e.mjs',
-            url: 'http://127.0.0.1:8794/health',
+            url: `http://127.0.0.1:${nipHttpPort}/health`,
             reuseExistingServer: false,
             timeout: Number(process.env.PLAYWRIGHT_NIP_STARTUP_TIMEOUT ?? 600_000),
+            env: {
+              NIP_E2E_HTTP_PORT: nipHttpPort,
+              NIP_RIGA_BRIDGE_URL: `http://127.0.0.1:${nipBridgePort}`,
+            },
           },
         ]
       : []),

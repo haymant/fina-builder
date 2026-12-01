@@ -17,6 +17,10 @@ if (!runRoot.startsWith(`${resolve(root, 'playwright/.data/nip')}/`)) {
 }
 const bridgeToken = process.env.NIP_BRIDGE_FIXTURE_TOKEN ?? 'nip-e2e-bridge-token'
 const bridgeUrl = process.env.NIP_RIGA_BRIDGE_URL ?? 'http://127.0.0.1:8796'
+const nipHttpPort = Number(process.env.NIP_E2E_HTTP_PORT ?? 8794)
+if (!Number.isInteger(nipHttpPort) || nipHttpPort < 1024 || nipHttpPort > 65535) {
+  throw new Error('NIP_E2E_HTTP_PORT must be an integer TCP port between 1024 and 65535')
+}
 const transcriptFile = process.env.NIP_E2E_TRANSCRIPT_FILE
   ? resolve(root, process.env.NIP_E2E_TRANSCRIPT_FILE)
   : undefined
@@ -86,7 +90,7 @@ if (args[0] === 'init') {
 `)
 chmodSync(scraperWrapper, 0o755)
 
-const child = spawn(cargo, ['run', '-p', 'nip-engine', '--', '--transport', 'http', '--bind', '127.0.0.1:8794'], {
+const child = spawn(cargo, ['run', '-p', 'nip-engine', '--', '--transport', 'http', '--bind', `127.0.0.1:${nipHttpPort}`], {
   cwd: root,
   env: {
     ...process.env,

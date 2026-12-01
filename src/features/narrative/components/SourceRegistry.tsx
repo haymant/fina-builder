@@ -26,11 +26,13 @@ export function kindLabel(kind: NipSourceKind): string {
   return KIND_LABELS[kind]
 }
 
-export function AddSourceForm({ onSubmitted }: { onSubmitted: () => Promise<void> }) {
+export function AddSourceForm({ onSubmitted, scraperSites = [] }: { onSubmitted: () => Promise<void>; scraperSites?: ScraperSiteInventory[] }) {
   const [kind, setKind] = useState<NipSourceKind>('podcast')
   const [sourceId, setSourceId] = useState('')
   const [displayName, setDisplayName] = useState('')
   const [locator, setLocator] = useState('')
+  const [pollIntervalMinutes, setPollIntervalMinutes] = useState('')
+  const [selectedProfileId, setSelectedProfileId] = useState('')
   const [rightsStatement, setRightsStatement] = useState('')
   const [topics, setTopics] = useState('')
   const [perScanLimit, setPerScanLimit] = useState('3')
@@ -39,6 +41,7 @@ export function AddSourceForm({ onSubmitted }: { onSubmitted: () => Promise<void
   const [message, setMessage] = useState<string | null>(null)
   const needsLocator = kind !== 'local_document' && kind !== 'other'
   const isPodcast = kind === 'podcast'
+  const prefillProfiles = scraperSites.filter((site) => site.enabled && site.kind.toLowerCase() === 'podcast' && site.feed_url)
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -50,6 +53,7 @@ export function AddSourceForm({ onSubmitted }: { onSubmitted: () => Promise<void
         kind,
         displayName: displayName.trim(),
         locator: locator.trim() || null,
+        pollIntervalMinutes: Number(pollIntervalMinutes) || undefined,
         rightsStatement,
         userConfirmedRights: confirmed,
         topics: topics.split(',').map((topic) => topic.trim()).filter(Boolean),
@@ -58,6 +62,8 @@ export function AddSourceForm({ onSubmitted }: { onSubmitted: () => Promise<void
       setSourceId('')
       setDisplayName('')
       setLocator('')
+      setPollIntervalMinutes('')
+      setSelectedProfileId('')
       setRightsStatement('')
       setTopics('')
       setConfirmed(false)
@@ -74,10 +80,29 @@ export function AddSourceForm({ onSubmitted }: { onSubmitted: () => Promise<void
     <PanelCard title="Add a source" subtitle="Rights confirmation is required · NIP decides whether a podcast is directly subscribed or awaits explicit worker binding" collapsible={false} bodyClassName="narrative-card-body">
       <form className="space-y-2" onSubmit={submit} data-testid="add-source-form">
         <label className="block text-[10px] text-muted">Source kind
-          <select className="w-full" aria-label="Source kind" value={kind} onChange={(event) => setKind(event.target.value as NipSourceKind)} data-testid="source-kind">
+          <select className="w-full" aria-label="Source kind" value={kind} onChange={(event) => { setKind(event.target.value as NipSourceKind); setSelectedProfileId('') }} data-testid="source-kind">
             {KIND_OPTIONS.map((option) => <option key={option} value={option}>{kindLabel(option)}</option>)}
           </select>
         </label>
+        {isPodcast && prefillProfiles.length ? (
+          <label className="block text-[10px] text-muted">Start from enabled worker profile
+            <select className="w-full" aria-label="Start from worker profile" value={selectedProfileId} onChange={(event) => {
+              const profileId = event.target.value
+              setSelectedProfileId(profileId)
+              const profile = prefillProfiles.find((site) => site.site_id === profileId)
+              if (profile?.feed_url) {
+                setSourceId(profile.site_id)
+                setDisplayName(profile.display_name)
+                setLocator(profile.feed_url)
+                setPollIntervalMinutes(String(profile.poll_interval_min))
+              }
+            }} data-testid="source-profile-prefill">
+              <option value="">Choose a profile to copy its metadata…</option>
+              {prefillProfiles.map((profile) => <option key={profile.site_id} value={profile.site_id}>{profile.display_name} · {profile.site_id}</option>)}
+            </select>
+            <span className="mt-1 block">Copies ID, name, feed URL, and poll interval only. You must provide rights; this does not register, approve, or bind the profile.</span>
+          </label>
+        ) : null}
         <input className="w-full" aria-label="Source ID" value={sourceId} onChange={(event) => setSourceId(event.target.value)} placeholder="Source ID" required />
         <input className="w-full" aria-label={isPodcast ? 'Show name' : 'Display name'} value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder={isPodcast ? 'Show name' : 'Source name'} required />
         <input
@@ -89,6 +114,7 @@ export function AddSourceForm({ onSubmitted }: { onSubmitted: () => Promise<void
           placeholder={isPodcast ? 'https://example.com/feed.xml' : 'https://example.com/source'}
           required={needsLocator}
         />
+        <input className="w-full" aria-label="Poll interval (minutes)" type="number" min={1} value={pollIntervalMinutes} onChange={(event) => setPollIntervalMinutes(event.target.value)} placeholder="Poll interval (minutes)" />
         <textarea className="w-full" aria-label="Rights statement" value={rightsStatement} onChange={(event) => setRightsStatement(event.target.value)} placeholder="Describe your rights to access and retain this source." rows={2} required />
         <input className="w-full" aria-label="Topics" value={topics} onChange={(event) => setTopics(event.target.value)} placeholder="Topics (comma separated)" />
         <input className="w-full" aria-label="Per-scan limit" type="number" min={1} max={10} value={perScanLimit} onChange={(event) => setPerScanLimit(event.target.value)} />

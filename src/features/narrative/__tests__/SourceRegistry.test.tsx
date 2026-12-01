@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AddSourceForm, SourceRegistry } from '../components/SourceRegistry'
 import { narrativeApi } from '../api'
+import type { ScraperSiteInventory } from '../scraperTypes'
 import type { NipSource } from '../types'
 
 vi.mock('../api', () => ({
@@ -148,5 +149,46 @@ describe('AddSourceForm', () => {
     expect((screen.getByTestId('source-kind') as HTMLSelectElement).value).toBe('podcast')
     expect(screen.getByLabelText('Podcast feed URL')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Approve and sync' })).toBeTruthy()
+  })
+
+  it('prefills eligible podcast metadata from YAML but still requires an explicit rights statement and confirmation', async () => {
+    const enabledProfile: ScraperSiteInventory = {
+      site_id: 'podcast-profile', display_name: 'Profile show', kind: 'podcast', enabled: true,
+      poll_interval_min: 45, feed_url: 'https://example.invalid/feed.xml', source_seed_status: 'present',
+      schedule_seed_status: 'present', credential_status: 'not_required',
+    }
+    const excludedProfiles: ScraperSiteInventory[] = [
+      { ...enabledProfile, site_id: 'disabled-profile', enabled: false },
+      { ...enabledProfile, site_id: 'rss-profile', kind: 'rss' },
+    ]
+    api.createSource.mockResolvedValue({ ...podcast, source_id: enabledProfile.site_id, display_name: enabledProfile.display_name })
+    const onSubmitted = vi.fn().mockResolvedValue(undefined)
+    render(<AddSourceForm scraperSites={[enabledProfile, ...excludedProfiles]} onSubmitted={onSubmitted} />)
+
+    const profileSelect = screen.getByLabelText('Start from worker profile') as HTMLSelectElement
+    expect(profileSelect.options).toHaveLength(2)
+    fireEvent.change(profileSelect, { target: { value: enabledProfile.site_id } })
+    expect((screen.getByLabelText('Source ID') as HTMLInputElement).value).toBe(enabledProfile.site_id)
+    expect((screen.getByLabelText('Show name') as HTMLInputElement).value).toBe(enabledProfile.display_name)
+    expect((screen.getByLabelText('Podcast feed URL') as HTMLInputElement).value).toBe(enabledProfile.feed_url)
+    expect((screen.getByLabelText('Poll interval (minutes)') as HTMLInputElement).value).toBe('45')
+
+    const approve = screen.getByRole('button', { name: 'Approve and sync' })
+    expect(approve.hasAttribute('disabled')).toBe(true)
+    fireEvent.change(screen.getByLabelText('Rights statement'), { target: { value: 'User-reviewed access and retention rights.' } })
+    fireEvent.click(screen.getByRole('checkbox'))
+    fireEvent.click(approve)
+
+    await waitFor(() => expect(api.createSource).toHaveBeenCalledTimes(1))
+    expect(api.createSource).toHaveBeenCalledWith(expect.objectContaining({
+      sourceId: enabledProfile.site_id,
+      kind: 'podcast',
+      displayName: enabledProfile.display_name,
+      locator: enabledProfile.feed_url,
+      pollIntervalMinutes: 45,
+      rightsStatement: 'User-reviewed access and retention rights.',
+      userConfirmedRights: true,
+    }))
+    expect(onSubmitted).toHaveBeenCalled()
   })
 })

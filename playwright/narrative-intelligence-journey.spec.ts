@@ -62,7 +62,17 @@ async function stubFixtureScraperInventory(page: Page) {
     if (body.method === 'initialize') {
       result = { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'scraper-synthetic-worker-fixture', version: '0.1.0' } }
     } else if (body.method === 'tools/call' && body.params?.name === 'scrape_status') {
-      result = { structuredContent: { last_run: null, lake: { items: 0, entities: 0, claims: 0, edges: 0, prices: 0, backtests: 0, max_ingested_at: null }, schedules: [], budgets: { date: '2026-11-27', llm_daily_budget: 0, llm_reviews_today: 0, thesis_daily_budget: 0, theses_today: 0 }, site_inventory: [{ site_id: 'nip-e2e-binding-profile', display_name: 'Top Trader Unplugged — synthetic Playwright fixture', kind: 'podcast', enabled: true, poll_interval_min: 60, feed_url: 'https://nip-e2e-binding.test/feed.xml', source_seed_status: 'fixture_only', schedule_seed_status: 'fixture_only', credential_status: 'not_required' }] } }
+      result = { structuredContent: {
+        last_run: null,
+        lake: { items: 0, entities: 0, claims: 0, edges: 0, prices: 0, backtests: 0, max_ingested_at: null },
+        schedules: [],
+        budgets: { date: '2026-11-27', llm_daily_budget: 0, llm_reviews_today: 0, thesis_daily_budget: 0, theses_today: 0 },
+        site_inventory: [
+          { site_id: 'nip-e2e-binding-profile', display_name: 'Top Trader Unplugged — synthetic Playwright fixture', kind: 'podcast', enabled: true, poll_interval_min: 60, feed_url: 'https://nip-e2e-binding.test/feed.xml', source_seed_status: 'fixture_only', schedule_seed_status: 'fixture_only', credential_status: 'not_required' },
+          { site_id: 'nip-e2e-disabled-profile', display_name: 'Disabled synthetic podcast profile', kind: 'podcast', enabled: false, poll_interval_min: 60, feed_url: 'https://nip-e2e-binding.test/disabled.xml', source_seed_status: 'fixture_only', schedule_seed_status: 'fixture_only', credential_status: 'not_required' },
+          { site_id: 'nip-e2e-rss-profile', display_name: 'Synthetic RSS profile', kind: 'rss', enabled: true, poll_interval_min: 60, feed_url: null, source_seed_status: 'fixture_only', schedule_seed_status: 'fixture_only', credential_status: 'not_required' },
+        ],
+      } }
     } else if (body.method === 'tools/call' && body.params?.name === 'query_claim_corroboration') {
       result = { structuredContent: { claim: {}, source_count: 0, distinct_source_count: 0, corroboration_score: 0, agreeing: [], contradicting: [] } }
     }
@@ -71,12 +81,13 @@ async function stubFixtureScraperInventory(page: Page) {
 }
 
 async function addFixtureFeed(page: Page, sourceId: string) {
+  const fixturePort = process.env.NIP_FIXTURE_PORT ?? '8795'
   await page.getByTestId('tab-sources').click()
   await page.getByTestId('add-source-open').click()
   const dialog = page.getByRole('dialog', { name: 'Add a source' })
   const form = dialog.getByTestId('add-source-form')
   await form.getByLabel('Source ID').fill(sourceId)
-  await form.getByLabel('Podcast feed URL').fill('http://127.0.0.1:8795/fixture/feed.xml')
+  await form.getByLabel('Podcast feed URL').fill(`http://127.0.0.1:${fixturePort}/fixture/feed.xml`)
   await form.getByLabel('Show name').fill('E2E Journey Corpus')
   await form.getByLabel('Rights statement').fill('Synthetic fixture approved for local processing and retention.')
   const approve = form.getByRole('button', { name: 'Approve and sync' })
@@ -92,28 +103,37 @@ async function addFixtureFeed(page: Page, sourceId: string) {
 
 async function addAndBindAcquisitionFixture(page: Page, sourceId: string) {
   const feedUrl = 'https://nip-e2e-binding.test/feed.xml'
-  const displayName = 'Top Trader Unplugged — synthetic Playwright source'
+  const displayName = 'Top Trader Unplugged — synthetic Playwright fixture'
+  const editedDisplayName = 'Top Trader Unplugged — edited synthetic Playwright fixture'
   await page.getByTestId('tab-sources').click()
+  await expect(page.locator('[data-testid^="scraper-inventory-row-"]')).toHaveCount(3)
+  await expect(page.getByTestId('worker-profile-eligibility')).toContainText('1 of 3 YAML profiles')
   await page.getByTestId('add-source-open').click()
   const dialog = page.getByRole('dialog', { name: 'Add a source' })
   const form = dialog.getByTestId('add-source-form')
+  await form.getByLabel('Start from worker profile').selectOption('nip-e2e-binding-profile')
+  await expect(form.getByLabel('Source ID')).toHaveValue('nip-e2e-binding-profile')
+  await expect(form.getByLabel('Show name')).toHaveValue(displayName)
+  await expect(form.getByLabel('Podcast feed URL')).toHaveValue(feedUrl)
+  await expect(form.getByLabel('Poll interval (minutes)')).toHaveValue('60')
   await form.getByLabel('Source ID').fill(sourceId)
-  await form.getByLabel('Podcast feed URL').fill(feedUrl)
-  await form.getByLabel('Show name').fill(displayName)
   await form.getByLabel('Rights statement').fill('Synthetic Playwright fixture only; no public podcast access or real-world rights assertion.')
+  const approve = form.getByRole('button', { name: 'Approve and sync' })
+  await expect(approve).toBeDisabled()
   await form.getByLabel(/I confirm access and retention rights/).check()
-  await form.getByRole('button', { name: 'Approve and sync' }).click()
+  await approve.click()
 
   const sourceRow = page.getByTestId(`source-table-row-${sourceId}`)
   await expect(sourceRow).toContainText(displayName)
   await sourceRow.getByTestId(`source-edit-${sourceId}`).click()
   const editForm = page.getByTestId(`edit-source-${sourceId}`)
   await expect(editForm).toBeVisible()
-  await editForm.getByLabel('Display name').fill(displayName.replace('source', 'edited source'))
+  await editForm.getByLabel('Display name').fill(editedDisplayName)
   await editForm.getByRole('button', { name: 'Save' }).click()
-  await expect(page.getByTestId(`source-table-row-${sourceId}`)).toContainText('edited source')
+  await expect(page.getByTestId(`source-table-row-${sourceId}`)).toContainText(editedDisplayName)
 
   const bindingForm = page.getByTestId('acquisition-binding-form')
+  await expect(bindingForm.getByLabel('Worker profile').locator('option')).toHaveCount(2)
   await bindingForm.getByLabel('Worker profile').selectOption('nip-e2e-binding-profile')
   await bindingForm.getByLabel('NIP source').selectOption(sourceId)
   await bindingForm.getByLabel('Reviewed by').fill('playwright-fixture-reviewer')
