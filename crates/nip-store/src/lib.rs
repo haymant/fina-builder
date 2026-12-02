@@ -133,6 +133,24 @@ pub enum StoreError {
     SnapshotIo(#[source] std::io::Error),
     #[error("snapshot manifest serialization failed")]
     SnapshotJson(#[from] serde_json::Error),
+    #[error("unified site profile is invalid")]
+    InvalidFinaSiteProfile,
+    #[error("site profile source record was not found")]
+    FinaSiteProfileSourceNotFound,
+    #[error("unified site profile revision conflict")]
+    FinaSiteProfileRevisionConflict,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FinaSiteProfile {
+    pub source_id: String,
+    pub site_kind: String,
+    pub profile_schema_version: u32,
+    pub profile_json: String,
+    pub revision_hash: String,
+    pub enabled: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -663,6 +681,132 @@ impl Store {
             )
             .optional()?;
         raw.map(TryInto::try_into).transpose()
+    }
+
+    pub fn fina_site_profiles(&self) -> Result<Vec<FinaSiteProfile>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT source_id, site_kind, profile_schema_version, profile_json,
+                    revision_hash, enabled, created_at, updated_at
+             FROM fina_site_profiles ORDER BY source_id",
+        )?;
+        let rows = statement.query_map([], fina_site_profile_from_row)?;
+        rows.map(|row| row.map_err(StoreError::from)).collect()
+    }
+
+    pub fn fina_site_profile(
+        &self,
+        source_id: &str,
+    ) -> Result<Option<FinaSiteProfile>, StoreError> {
+        self.connection
+            .query_row(
+                "SELECT source_id, site_kind, profile_schema_version, profile_json,
+                        revision_hash, enabled, created_at, updated_at
+                 FROM fina_site_profiles WHERE source_id = ?",
+                params![source_id],
+                fina_site_profile_from_row,
+            )
+            .optional()
+            .map_err(StoreError::from)
+    }
+
+    /// Persist a complete profile snapshot in the canonical store. Creates
+    /// require no current row; updates must supply its current revision hash.
+    /// Revision snapshots and the active profile row are committed atomically.
+    pub fn save_fina_site_profile(
+        &mut self,
+        source_id: &str,
+        site_kind: &str,
+        profile_schema_version: u32,
+        profile_json: &str,
+        enabled: bool,
+        expected_revision: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<FinaSiteProfile, StoreError> {
+        if source_id.trim().is_empty()
+            || source_id.len() > 256
+            || !matches!(site_kind, "rss" | "html" | "podcast" | "api" | "bars")
+            || profile_schema_version == 0
+            || profile_json.len() > 1_048_576
+        {
+            return Err(StoreError::InvalidFinaSiteProfile);
+        }
+        let profile_value: Value =
+            serde_json::from_str(profile_json).map_err(|_| StoreError::InvalidFinaSiteProfile)?;
+        if !profile_value.is_object() {
+            return Err(StoreError::InvalidFinaSiteProfile);
+        }
+        let normalized_json = serde_json::to_string(&profile_value)?;
+        let revision_payload = serde_json::to_vec(&(
+            source_id,
+            site_kind,
+            profile_schema_version,
+            enabled,
+            &profile_value,
+        ))?;
+        let revision_hash = format!("{:x}", Sha256::digest(revision_payload));
+
+        let transaction = self.connection.transaction()?;
+        let source_exists: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM nip_sources WHERE source_id = ?)",
+            params![source_id],
+            |row| row.get(0),
+        )?;
+        if !source_exists {
+            return Err(StoreError::FinaSiteProfileSourceNotFound);
+        }
+        let current_revision: Option<String> = transaction
+            .query_row(
+                "SELECT revision_hash FROM fina_site_profiles WHERE source_id = ?",
+                params![source_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match (current_revision.as_deref(), expected_revision) {
+            (None, None) => {}
+            (Some(current), Some(expected)) if current == expected => {}
+            _ => return Err(StoreError::FinaSiteProfileRevisionConflict),
+        }
+
+        transaction.execute(
+            "INSERT INTO fina_site_profile_revisions
+                (source_id, revision_hash, site_kind, profile_schema_version, profile_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT (source_id, revision_hash) DO NOTHING",
+            params![
+                source_id,
+                revision_hash,
+                site_kind,
+                profile_schema_version as i32,
+                normalized_json,
+                now,
+            ],
+        )?;
+        transaction.execute(
+            "INSERT INTO fina_site_profiles
+                (source_id, site_kind, profile_schema_version, profile_json, revision_hash,
+                 enabled, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (source_id) DO UPDATE SET
+                site_kind = excluded.site_kind,
+                profile_schema_version = excluded.profile_schema_version,
+                profile_json = excluded.profile_json,
+                revision_hash = excluded.revision_hash,
+                enabled = excluded.enabled,
+                updated_at = excluded.updated_at",
+            params![
+                source_id,
+                site_kind,
+                profile_schema_version as i32,
+                normalized_json,
+                revision_hash,
+                enabled,
+                now,
+                now,
+            ],
+        )?;
+        transaction.commit()?;
+        self.fina_site_profile(source_id)?
+            .ok_or(StoreError::InvalidFinaSiteProfile)
     }
 
     pub fn acquisition_bindings(&self) -> Result<Vec<AcquisitionBinding>, StoreError> {
@@ -8090,6 +8234,19 @@ impl TryFrom<RawEvent> for EventRecord {
     }
 }
 
+fn fina_site_profile_from_row(row: &duckdb::Row<'_>) -> duckdb::Result<FinaSiteProfile> {
+    Ok(FinaSiteProfile {
+        source_id: row.get(0)?,
+        site_kind: row.get(1)?,
+        profile_schema_version: row.get::<_, i32>(2)?.max(0) as u32,
+        profile_json: row.get(3)?,
+        revision_hash: row.get(4)?,
+        enabled: row.get(5)?,
+        created_at: row.get(6)?,
+        updated_at: row.get(7)?,
+    })
+}
+
 struct RawSource {
     source_id: String,
     kind: String,
@@ -8604,6 +8761,83 @@ mod tests {
             })
             .unwrap();
         assert_eq!(migration_count, i64::from(LATEST_SCHEMA_VERSION));
+    }
+
+    #[test]
+    fn invalid_temporary_database_keeps_safe_summary_and_exposes_source_cause() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("invalid.duckdb");
+        fs::write(&path, b"not a DuckDB database").unwrap();
+
+        let error = match Store::open(&path) {
+            Ok(_) => panic!("invalid disposable database unexpectedly opened"),
+            Err(error) => error,
+        };
+        assert_eq!(error.to_string(), "NIP DuckDB operation failed");
+        let cause = std::error::Error::source(&error)
+            .expect("DuckDB error must remain available as the source")
+            .to_string();
+        assert!(
+            !cause.trim().is_empty() && cause != error.to_string(),
+            "expected the underlying DuckDB cause, got {cause:?}"
+        );
+    }
+
+    #[test]
+    fn canonical_site_profile_saves_revision_history_and_rejects_stale_updates() {
+        let temp = tempdir().unwrap();
+        let mut store = Store::open(temp.path().join("profiles.duckdb")).unwrap();
+        store
+            .insert_source(&narrative_source("profile-site", SourceKind::Other))
+            .unwrap();
+        let now = "2026-12-02T02:00:00Z".parse().unwrap();
+        let first = store
+            .save_fina_site_profile(
+                "profile-site",
+                "rss",
+                1,
+                r#"{"kind":"rss","enabled":true,"poll_interval_min":60}"#,
+                true,
+                None,
+                now,
+            )
+            .unwrap();
+        assert_eq!(store.fina_site_profile("profile-site").unwrap(), Some(first.clone()));
+
+        let second = store
+            .save_fina_site_profile(
+                "profile-site",
+                "rss",
+                1,
+                r#"{"kind":"rss","enabled":false,"poll_interval_min":30}"#,
+                false,
+                Some(&first.revision_hash),
+                now + chrono::Duration::seconds(1),
+            )
+            .unwrap();
+        assert_ne!(first.revision_hash, second.revision_hash);
+
+        let stale = store.save_fina_site_profile(
+            "profile-site",
+            "rss",
+            1,
+            r#"{"kind":"rss","enabled":true}"#,
+            true,
+            Some(&first.revision_hash),
+            now + chrono::Duration::seconds(2),
+        );
+        assert!(matches!(stale, Err(StoreError::FinaSiteProfileRevisionConflict)));
+
+        let revision_count: i64 = store
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM fina_site_profile_revisions WHERE source_id = ?",
+                params!["profile-site"],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(revision_count, 2);
+        assert_eq!(store.fina_site_profiles().unwrap(), vec![second]);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     env, fs,
+    error::Error,
     net::SocketAddr,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -61,6 +62,17 @@ fn test_asr_transcript() -> String {
         .ok()
         .filter(|transcript| !transcript.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_TEST_ASR_TRANSCRIPT.to_owned())
+}
+
+fn error_chain_detail(error: &(dyn Error + 'static)) -> String {
+    let mut detail = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        detail.push_str(": ");
+        detail.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    detail
 }
 
 #[derive(Clone)]
@@ -5291,10 +5303,7 @@ async fn run() -> Result<(), String> {
                 json!({
                     "code": "startup_failed",
                     "message": "NIP service initialization failed",
-                    "detail": match std::error::Error::source(&error) {
-                        Some(source) => format!("{error}: {source}"),
-                        None => error.to_string(),
-                    },
+                    "detail": error_chain_detail(&error),
                 })
             );
             return Err("NIP service initialization failed".to_owned());
@@ -5556,6 +5565,28 @@ fn parse_byte_range(value: &str, total: usize) -> Option<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_error_detail_includes_the_full_nested_source_chain() {
+        #[derive(Debug)]
+        struct Wrapped(std::io::Error);
+        impl std::fmt::Display for Wrapped {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("service startup failed")
+            }
+        }
+        impl Error for Wrapped {
+            fn source(&self) -> Option<&(dyn Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+
+        let error = Wrapped(std::io::Error::other("DuckDB fixture cause"));
+        assert_eq!(
+            error_chain_detail(&error),
+            "service startup failed: DuckDB fixture cause"
+        );
+    }
 
     #[test]
     fn http_transport_allows_ipv4_and_ipv6_loopback_only() {

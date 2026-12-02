@@ -97,15 +97,23 @@ async function goToSourcePage(page: import('@playwright/test').Page, target: 1 |
   await expect(currentPage).toHaveAttribute('data-page', String(target))
 }
 
-async function createSite(page: import('@playwright/test').Page, sourceId: string, feedUrl: string) {
+async function createSite(
+  page: import('@playwright/test').Page,
+  sourceId: string,
+  feedUrl: string,
+  sourceKind: SiteProfile['source_kind'],
+  siteKind: 'rss' | 'podcast',
+) {
   await page.getByTestId('tab-unified-sources').click()
   await page.getByTestId('source-create').click()
   const form = page.getByTestId('source-form')
   await form.getByLabel('Source ID').fill(sourceId)
   await form.getByLabel('Display name').fill('Single CRUD E2E source')
   await form.getByLabel('Locator').fill(feedUrl)
-  await form.getByLabel('Site kind').selectOption('rss')
-  await form.getByLabel('Profile JSON').fill(JSON.stringify(profileFor(sourceId, 1, 'single-crud').profile, null, 2))
+  await form.getByLabel('Source kind').selectOption(sourceKind)
+  await form.getByLabel('Site kind').selectOption(siteKind)
+  const profile = profileFor(sourceId, siteKind === 'podcast' ? 0 : 1, 'single-crud').profile
+  await form.getByLabel('Profile JSON').fill(JSON.stringify(profile, null, 2))
   await form.getByLabel('Rights statement').fill('Synthetic local fixture; isolated test only.')
   await form.getByLabel(/confirm.*rights/i).check()
   await form.getByRole('button', { name: 'Create site' }).click()
@@ -152,7 +160,7 @@ test('unified source CRUD, 40-site batch, scheduled acquisition, narrative featu
   await expect(page.getByTestId('unified-sources-empty')).toBeVisible()
 
   // Individual create/read/update/archive proves single-record persistence.
-  await createSite(page, sourceId, feedUrl)
+  await createSite(page, sourceId, feedUrl, 'podcast', 'podcast')
 
   // Import/validate/commit 40 profiles, verify pagination and row selection,
   // then bulk-update and archive a subset without changing the other records.
@@ -221,17 +229,14 @@ test('unified source CRUD, 40-site batch, scheduled acquisition, narrative featu
   expect(eventId, 'each acquired item must carry its canonical event ID').toBeTruthy()
   await eventLink.click()
   await expect(page.getByTestId('event-details')).toHaveAttribute('data-event-id', eventId!)
+  await expect(page.getByTestId('event-details')).toContainText('Episode 412: Trend Following After the Fed Holds Rates')
   await expect(page.getByTestId('event-source-link')).toContainText(`${base}-site-01`)
 
-  // Native transcript is preferred. If the deterministic fixture advertises
-  // none, run local ASR and wait for the transcript job instead of re-fetching.
+  // This fixture has a complete native transcript. Require the whole transcript
+  // and its provenance; accepting an ASR fallback here would hide a selector bug.
   const transcriptState = page.getByTestId('event-transcript-state')
-  if (await transcriptState.getAttribute('data-state') === 'missing') {
-    await page.getByTestId('event-transcribe-local').click()
-    await expect(page.getByTestId('event-transcript-state')).toHaveAttribute('data-state', 'ready', { timeout: 180_000 })
-  } else {
-    await expect(transcriptState).toHaveAttribute('data-state', 'native')
-  }
+  await expect(transcriptState).toHaveAttribute('data-state', 'native')
+  await expect(page.getByTestId('event-transcript-content')).toContainText('Trend following managers said the outlook is positive')
   await expect(page.getByTestId('event-transcript-provenance')).toBeVisible()
   await page.getByTestId('event-back-to-feature-builder').click()
 
