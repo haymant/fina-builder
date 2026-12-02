@@ -51,7 +51,8 @@ const MIGRATION_22: &str = include_str!("../migrations/0022_single_item_acquisit
 const MIGRATION_23: &str = include_str!("../migrations/0023_nip_phase5.sql");
 const MIGRATION_24: &str = include_str!("../migrations/0024_source_registry_overlay.sql");
 const MIGRATION_25: &str = include_str!("../migrations/0025_fina_unified_runtime.sql");
-const LATEST_SCHEMA_VERSION: u32 = 25;
+const MIGRATION_26: &str = include_str!("../migrations/0026_fina_source_archive.sql");
+const LATEST_SCHEMA_VERSION: u32 = 26;
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -139,6 +140,12 @@ pub enum StoreError {
     FinaSiteProfileSourceNotFound,
     #[error("unified site profile revision conflict")]
     FinaSiteProfileRevisionConflict,
+    #[error("unified site profile was not found")]
+    FinaSiteProfileNotFound,
+    #[error("archiving a unified site profile requires explicit confirmation")]
+    FinaSiteProfileArchiveConfirmationRequired,
+    #[error("unified site profile is already archived")]
+    FinaSiteProfileAlreadyArchived,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +156,7 @@ pub struct FinaSiteProfile {
     pub profile_json: String,
     pub revision_hash: String,
     pub enabled: bool,
+    pub archived_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -686,7 +694,7 @@ impl Store {
     pub fn fina_site_profiles(&self) -> Result<Vec<FinaSiteProfile>, StoreError> {
         let mut statement = self.connection.prepare(
             "SELECT source_id, site_kind, profile_schema_version, profile_json,
-                    revision_hash, enabled, created_at, updated_at
+                    revision_hash, enabled, archived_at, created_at, updated_at
              FROM fina_site_profiles ORDER BY source_id",
         )?;
         let rows = statement.query_map([], fina_site_profile_from_row)?;
@@ -700,7 +708,7 @@ impl Store {
         self.connection
             .query_row(
                 "SELECT source_id, site_kind, profile_schema_version, profile_json,
-                        revision_hash, enabled, created_at, updated_at
+                        revision_hash, enabled, archived_at, created_at, updated_at
                  FROM fina_site_profiles WHERE source_id = ?",
                 params![source_id],
                 fina_site_profile_from_row,
@@ -910,6 +918,69 @@ impl Store {
         transaction.commit()?;
         self.fina_site_profile(source_id)?
             .ok_or(StoreError::InvalidFinaSiteProfile)
+    }
+    /// Archive the source/profile aggregate without deleting identity,
+    /// revisions, events, or transcripts. The source becomes removed through
+    /// the canonical registry overlay and the profile remains queryable with
+    /// its archive timestamp for recovery/history views.
+    pub fn archive_fina_source_site(
+        &mut self,
+        source_id: &str,
+        expected_revision: &str,
+        confirm: bool,
+        now: DateTime<Utc>,
+    ) -> Result<FinaSiteProfile, StoreError> {
+        if !confirm {
+            return Err(StoreError::FinaSiteProfileArchiveConfirmationRequired);
+        }
+        if source_id.trim().is_empty() || expected_revision.trim().is_empty() {
+            return Err(StoreError::InvalidFinaSiteProfile);
+        }
+        let transaction = self.connection.transaction()?;
+        let current: Option<(String, Option<DateTime<Utc>>)> = transaction
+            .query_row(
+                "SELECT revision_hash, archived_at FROM fina_site_profiles WHERE source_id = ?",
+                params![source_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((current_revision, archived_at)) = current else {
+            return Err(StoreError::FinaSiteProfileNotFound);
+        };
+        if archived_at.is_some() {
+            return Err(StoreError::FinaSiteProfileAlreadyArchived);
+        }
+        if current_revision != expected_revision {
+            return Err(StoreError::FinaSiteProfileRevisionConflict);
+        }
+        let source_exists: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM nip_sources WHERE source_id = ?)",
+            params![source_id],
+            |row| row.get(0),
+        )?;
+        if !source_exists {
+            return Err(StoreError::FinaSiteProfileSourceNotFound);
+        }
+        transaction.execute(
+            "UPDATE fina_site_profiles
+             SET enabled = FALSE, archived_at = ?, updated_at = ?
+             WHERE source_id = ?",
+            params![now, now, source_id],
+        )?;
+        transaction.execute(
+            "INSERT INTO nip_source_registry_overlay (source_id, state, updated_at)
+             VALUES (?, 'removed', ?)
+             ON CONFLICT (source_id) DO UPDATE SET
+               state = excluded.state, updated_at = excluded.updated_at",
+            params![source_id, now],
+        )?;
+        transaction.execute(
+            "UPDATE nip_podcast_subscriptions SET state = 'removed' WHERE source_id = ?",
+            params![source_id],
+        )?;
+        transaction.commit()?;
+        self.fina_site_profile(source_id)?
+            .ok_or(StoreError::FinaSiteProfileNotFound)
     }
 
     pub fn acquisition_bindings(&self) -> Result<Vec<AcquisitionBinding>, StoreError> {
@@ -7419,6 +7490,10 @@ fn apply_migrations_through(
         apply_migration(connection, 25, "fina_unified_runtime", MIGRATION_25)?;
         applied_any = true;
     }
+    if current_version < 26 && target_version >= 26 {
+        apply_migration(connection, 26, "fina_source_archive", MIGRATION_26)?;
+        applied_any = true;
+    }
     if applied_any {
         // Migration 0009 rebuilds tables (DROP/RENAME). DuckDB cannot replay
         // those catalog records from a WAL left behind by a crashed process, so
@@ -8345,8 +8420,9 @@ fn fina_site_profile_from_row(row: &duckdb::Row<'_>) -> duckdb::Result<FinaSiteP
         profile_json: row.get(3)?,
         revision_hash: row.get(4)?,
         enabled: row.get(5)?,
-        created_at: row.get(6)?,
-        updated_at: row.get(7)?,
+        archived_at: row.get(6)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
     })
 }
 
@@ -9003,6 +9079,65 @@ mod tests {
     }
 
     #[test]
+    fn canonical_source_site_archive_is_confirmed_revisioned_and_retained() {
+        let temp = tempdir().unwrap();
+        let mut store = Store::open(temp.path().join("archive.duckdb")).unwrap();
+        let now = "2026-12-02T02:00:00Z".parse().unwrap();
+        let profile = store
+            .create_fina_source_site(
+                "archive-site",
+                SourceKind::Podcast,
+                "Archive site",
+                Some("https://example.invalid/archive.xml"),
+                Some("reviewed source rights"),
+                "podcast",
+                1,
+                r#"{"id":"archive-site","kind":"podcast","enabled":true}"#,
+                true,
+                now,
+            )
+            .unwrap();
+        assert!(matches!(
+            store.archive_fina_source_site("archive-site", "stale", true, now),
+            Err(StoreError::FinaSiteProfileRevisionConflict)
+        ));
+        assert!(matches!(
+            store.archive_fina_source_site("archive-site", &profile.revision_hash, false, now),
+            Err(StoreError::FinaSiteProfileArchiveConfirmationRequired)
+        ));
+        let archived = store
+            .archive_fina_source_site(
+                "archive-site",
+                &profile.revision_hash,
+                true,
+                now + chrono::Duration::seconds(1),
+            )
+            .unwrap();
+        assert!(!archived.enabled);
+        assert_eq!(
+            archived.archived_at,
+            Some(now + chrono::Duration::seconds(1))
+        );
+        assert_eq!(
+            store
+                .source(&SourceId::new("archive-site").unwrap())
+                .unwrap()
+                .unwrap()
+                .state,
+            SourceState::Removed
+        );
+        assert!(matches!(
+            store.archive_fina_source_site(
+                "archive-site",
+                &archived.revision_hash,
+                true,
+                now + chrono::Duration::seconds(2),
+            ),
+            Err(StoreError::FinaSiteProfileAlreadyArchived)
+        ));
+    }
+
+    #[test]
     fn unified_runtime_migration_adds_empty_tables_without_changing_legacy_rows() {
         let temp = tempdir().unwrap();
         let path = temp.path().join("unified-v25.duckdb");
@@ -9036,7 +9171,7 @@ mod tests {
         // Upgrade from v24 preserved existing source data and did not import
         // profiles or schedule workers implicitly.
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version(), 25);
+        assert_eq!(store.schema_version(), 26);
         for table in [
             "fina_site_profiles",
             "fina_site_profile_revisions",
@@ -9103,7 +9238,7 @@ mod tests {
                     "DROP TABLE nip_acquisition_transcripts;
                      DROP TABLE nip_acquisition_items;
                      DROP TABLE nip_acquisition_runs;
-                     DELETE FROM nip_schema_migrations WHERE version IN (22, 23, 24, 25);
+                     DELETE FROM nip_schema_migrations WHERE version IN (22, 23, 24, 25, 26);
                      DELETE FROM nip_feature_definitions WHERE feature_key LIKE 'nip.%';",
                 )
                 .unwrap();

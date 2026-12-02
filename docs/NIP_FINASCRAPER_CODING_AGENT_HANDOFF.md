@@ -2,9 +2,9 @@
 
 > **Checkpoint:** 2026-12-02
 >
-> **Root repository:** `main` at `e71d4de` (`Add canonical profile service MCP slice`), tracking `origin/main`.
+> **Root repository:** `main` at local checkpoint `9f7f8a3` (`Checkpoint canonical source profile archive`), rebased on `origin/main` at `0bfeaa6` (`Unify fina-scraper host and web transport`).
 >
-> **Important status:** The unification is **not complete**. The latest root commits add the target schema/API draft, canonical site-profile persistence, a substantial unified UI/Playwright contract, and a fina-scraper storage checkpoint. They do not yet provide a running one-sidecar product. Do not claim that the merge, runtime cutover, UI cutover, or acceptance journey has passed until the non-skipped unified Playwright journey runs successfully against one fresh disposable store and one `fina-scraper` process.
+> **Important status:** The unification is **not complete**. The latest root commits provide a required unified fina-scraper HTTP/MCP host, canonical profile service plumbing, atomic source-plus-profile creation, and a substantial unified UI/Playwright contract. They do not yet provide the complete source/worker/event/narrative/R&D journey. Do not claim the acceptance journey has passed until the non-skipped unified Playwright journey runs successfully against one fresh disposable store and one `fina-scraper` process.
 
 ## Self-contained task prompt
 
@@ -59,17 +59,19 @@ The final desktop and `dev_http` paths must use only the unified `fina-scraper` 
 
 ### Root repository
 
-- `HEAD` and `origin/main`: `e71d4de` — `Add canonical profile service MCP slice` before this uncommitted transport slice.
+- `HEAD`: `9f7f8a3` — `Checkpoint canonical source profile archive`; `origin/main`: `0bfeaa6` — `Unify fina-scraper host and web transport`. The local checkpoint is intentionally ahead of origin and must be preserved.
 - Recent relevant root commits, newest first:
+  - `9f7f8a3` — adds schema 26 canonical source/profile archive lifecycle, archive API/MCP handlers, verification evidence, and this handoff update; submodule archive checkpoint is `396f4e9`.
+  - `48277f7` — atomically creates a NIP source, first profile revision, and current profile row; advances the fina-scraper submodule pointer to its matching creation checkpoint.
+  - `0bfeaa6` — makes `dev-http` start the required unified fina-scraper host on port 8794, removes normal nip-engine startup, and routes compatibility MCP paths to that host.
+  - `e71d4de` — adds NIP-owned profile list/get/save service methods and strict profile MCP tools.
   - `e196901` — adds canonical `FinaSiteProfile` persistence, revision conflict tests, nested startup-error details, and tightens the unified Playwright transcript assertions.
   - `c2e0a93` — adds migration `0025_fina_unified_runtime.sql`, the draft unified API/MCP specification, and the unified Playwright journey.
   - `8b622b7`, `b41a35c` — revise the consolidation plan and define the one-runtime target.
   - `04777d4` — adds unified transport/desktop scaffolding, but it remains transitional.
-- Root working tree contains pre-existing submodule pointer changes that must be preserved:
-  - `modules/fina-scraper` is now deliberately reconciled to the committed root pointer `db67649` (`Persist unified site profiles in canonical store`), after the previous checkout mismatch at `0cb4b75` was reviewed. The submodule worktree is clean; do not move it again without reviewing the root pointer and submodule plan together.
-  - `modules/riga` is checked out at `d874d45`, while the committed root pointer is `db6a464`.
-  - These appear as submodule `M` status and show rewinds relative to the committed pointers. Do not reset either submodule or stage their pointer changes unless the user explicitly authorizes reconciling and committing them.
-- The latest root commit itself modified only the profile persistence/checkpoint files and the root submodule pointer recorded in that commit; it did not complete runtime cutover.
+- The root worktree has unrelated pre-existing `modules/rehab-video-maker` and `.npm-cache/` changes. Preserve both; do not clean, stage, or delete them.
+- The committed `modules/fina-scraper` pointer is `396f4e9` (`Add canonical source profile archive lifecycle`), based on `7827ab7`; its upstream `origin/main` is `db67649`. Do not move or stage that pointer without reviewing the submodule plan and explicit scope.
+- `modules/riga` and the other submodules are clean at the committed root pointers. Do not broaden this task into submodule reconciliation.
 
 ### Implemented root foundation
 
@@ -77,60 +79,71 @@ The final desktop and `dev_http` paths must use only the unified `fina-scraper` 
 - `crates/nip-store/src/lib.rs` now has `FinaSiteProfile` read/list/save methods. Save validates basic identity/kind/schema/JSON bounds, requires an existing `nip_sources` row, writes the profile revision and active row atomically, and rejects stale revision hashes.
 - Focused root store coverage verifies profile revision history, atomic updates, and stale-update rejection on a disposable DuckDB. This is persistence foundation only; it is not the complete source/profile aggregate.
 - The current implementation checkpoint adds NIP-owned `NipService` profile list/get/save methods and strict MCP tools (`list_site_profiles`, `get_site_profile`, `save_site_profile`). The write path maps stale revisions, missing canonical sources, and invalid profiles to typed actionable errors and does not write scraper configuration or legacy lake files. `cargo check -p nip-engine`, the profile store test, and the full `nip-engine` library suite pass; this does not close the aggregate or unified-runtime blockers below.
+- The local `48277f7` checkpoint adds `Store::create_fina_source_site`, which transactionally creates the canonical NIP source, immutable first profile revision, and current profile row. Duplicate creation is rejected without changing the existing aggregate. The live `create_site_profile` path in the checked-out scraper checkpoint uses this operation; the former YAML create helper is compatibility-test-only. Focused disposable profile/create tests and the full `nip-store` library suite passed at that checkpoint; broader workspace and E2E results remain bounded by the limitations recorded in the submodule evidence.
+- Checkpoint `9f7f8a3` adds additive migration 26 (`archived_at`) and `Store::archive_fina_source_site`. Archive requires explicit confirmation and the current revision, disables the profile, marks the NIP source removed through the registry overlay, removes podcast subscription state, and retains identity, revisions, events, and transcripts. The canonical scraper exposes this as MCP `archive_canonical_site_profile` and HTTP `POST /api/v1/site-profiles/{source_id}/archive`; profile records include `archived_at`. The legacy YAML archive helper remains compatibility-only. Disposable archive coverage and the complete `nip-store` library suite pass (53 tests).
 - `playwright/unified-narrative-overhaul.spec.ts` describes the intended real dashboard journey: single profile CRUD, 40-profile bulk validation/commit, pagination and subset updates, worker CRUD/run, native transcript/provenance, eight narrative families, feature-set creation, simulation R&D baseline/ablation/A-B, manual rerun, and worker archive.
-- The unified Playwright journey is intentionally skipped unless `PLAYWRIGHT_FINA_UNIFIED=on`, and its source comment states that the current dual-backend UI does not yet implement all selectors. Discovery or compilation is not acceptance.
+- The unified Playwright journey is intentionally skipped unless `PLAYWRIGHT_FINA_UNIFIED=on`, and the current UI still does not implement all selectors. Discovery or compilation is not acceptance.
 
 ### Current runtime reality
 
 - `scripts/dev-http.mjs` now starts the reconciled `fina-scraper` executable as the required product host on port 8794. It waits for `/api/v1/health`, and does not start `nip-engine`.
 - The fina-scraper host now serves Streamable HTTP `/mcp` and canonical `/api/v1/health` plus the current site-profile routes from one process/store. `NIP_LAKE_DIR` remains a compatibility/input-root requirement; the canonical DuckDB is opened by fina-scraper.
-- `package.json` still exposes `npm run nip:http` and builds separate NIP and fina-scraper sidecars.
-- Tauri still contains transitional NIP service state and compatibility commands. Web renderer MCP calls now share one fina-scraper HTTP client and Vite routes `/nip`, `/fina-scraper`, and `/api` to the same unified host, but the typed operation catalog and desktop `fina_api_request` bridge are not complete.
-- The single-sidecar launcher/health criterion is now exercised, but the full one-store acceptance criterion is not met because source aggregate, worker/job, event/transcript, narrative, feature-set, research APIs and their UI selectors are still incomplete.
+- `package.json` still exposes legacy NIP commands and separate build/package entries; these are transitional and must not be mistaken for the normal unified product lifecycle.
+- Tauri still contains transitional NIP service state and compatibility commands. Web renderer MCP calls now share one fina-scraper HTTP client and Vite routes `/nip`, `/fina-scraper`, and `/api` to the same unified host, but the complete typed operation catalog and desktop `fina_api_request` bridge are not complete.
+- The single-sidecar launcher/health boundary is implemented, but the full one-store acceptance criterion is not met because worker/job, event/transcript, narrative, feature-set, research APIs and their UI selectors remain incomplete.
 
 ### Current fina-scraper submodule reality
 
-The checked-out submodule `db67649` is `Persist unified site profiles in canonical store` and contains the canonical DuckDB profile/API/MCP host foundation. Its current `AGENTS.md` still describes parts of the scraper as a standalone Parquet-lake product whose boundaries include “must NOT write to fina-builder's DuckDB/TAC lake,” while the root unification plan targets the opposite final product boundary: NIP DuckDB is canonical and scraper files become compatibility inputs. This is an architecture conflict that must be resolved deliberately through the submodule's plan/change-control process; do not silently make one document diverge from the other.
+The checked-out submodule `7827ab7` is `Implement canonical source profile creation checkpoint` plus the pending 2.2 archive/API/MCP changes. Its `AGENTS.md` states the unified-runtime target: one standalone executable, one in-process graph, one NIP DuckDB store, and no required `nip-engine` process. Its `docs/IMPLEMENTATION_PLAN.md` is now version 2.2 and makes the same target normative in section 0; `docs/CHANGELOG.md` and append-only `tests/EVIDENCE.md` record this archive continuation. Follow section 0 and the change-control rules; do not silently create a second live authority.
 
-The checked-out submodule now matches the root committed pointer. Before any deep submodule architecture edit, re-read its plan/changelog/evidence rules and amend those documents first; do not move the pointer or alter unrelated `modules/riga` work.
+Before any deep submodule architecture edit, re-read its plan/changelog/evidence rules and amend those documents first. Append exact verification to `modules/fina-scraper/tests/EVIDENCE.md`; do not move the pointer or alter unrelated submodules.
 
 ## Remaining implementation blockers
 
-1. **Canonical source-site aggregate is incomplete.** Profile persistence currently requires an already-existing NIP source. Implement a typed aggregate containing immutable source ID, display name, locator, source kind, rights/consent state, enabled/archive state, complete validated profile, revision, timestamps, and audit/recovery information. Implement transactional create/read/list/replace/archive and rollback/revision-conflict tests.
+1. **Canonical source-site aggregate is partially complete.** Atomic creation, list/get/replace revision handling, and reversible archive now use the canonical NIP store. Remaining work is complete rights/consent and lifecycle state modeling, full profile validation, audit/recovery behavior, bulk operations, and UI acceptance.
 2. **Worker/schedule/job APIs are incomplete.** Migration tables exist, but typed store/service handlers and UI/HTTP/MCP CRUD, run-now, schedule, progress, per-site diagnostics, cancellation, retry, and idempotency are not complete in the unified runtime.
-3. **Legacy YAML-backed scraper operations remain a second write authority.** Replace or explicitly demote old live YAML profile/schedule/create/edit/archive operations as their canonical DuckDB counterparts land. Do not leave writes that can disappear from the canonical profile catalog.
+3. **Legacy YAML-backed scraper operations remain a second write authority for compatibility paths.** Canonical create/save/archive now use DuckDB; the old YAML editor/archive helpers remain exposed for compatibility and must be either removed from product UI or clearly isolated behind import/export-only boundaries as the remaining canonical operations land.
 4. **The normative unified API/MCP catalog is not implemented.** The required `/api/v1/*` endpoints, `fina_api_request` bridge, strict namespaced `system__`, `sources__`, `workers__`, `jobs__`, `events__`, `transcripts__`, `narrative__`, `features__`, and `research__` tools, envelopes, bounds, and equivalent stdio/HTTP behavior remain to be built and tested.
 5. **NIP capabilities are not fully ported into the unified service.** Acquisition, canonical event/transcript handling, conditional ASR, claims/entities/sentiment/graph/thesis, feature builds, and R&D operations must use the unified service/store rather than separate NIP handlers or compatibility bridges.
-6. **Runtime and desktop cutover is incomplete.** Update Tauri lifecycle, `scripts/dev-http.mjs`, sidecar packaging, health/capabilities, and renderer transport so one `fina-scraper` runtime owns the product store. Remove old NIP startup only after equivalent unified paths exist and pass acceptance.
+6. **Runtime and desktop cutover is partial.** `dev-http` and the web MCP/Vite compatibility routes now use the required unified fina-scraper host and do not start nip-engine. Tauri lifecycle, sidecar packaging, health/capabilities completeness, desktop `fina_api_request`, and retirement of legacy commands still need implementation and acceptance proof.
 7. **The unified UI is incomplete.** Implement the selectors and flows specified by `unified-narrative-overhaul.spec.ts`; route all relevant source, worker, evidence, narrative, feature-set, and R&D operations through one typed `finaApi`.
 8. **The real acceptance setup is incomplete.** `playwright.config.ts` and launch scripts must start one fresh unified runtime plus deterministic local RSS/episode fixtures. The primary journey must run non-skipped against the actual dashboard, not mocked API calls or a handler-only test.
-9. **Cross-repository plan alignment is unresolved.** The root target plan and the submodule implementation plan currently describe different ownership/storage boundaries. Resolve this before deep implementation, documenting the decision and preserving the submodule's append-only evidence/change-control rules.
+9. **Cross-repository evidence alignment remains required.** The root and submodule now agree on the unified-runtime target, but the submodule's historical phase sections and evidence must be kept consistent with each new implementation slice. Amend its plan/changelog before scope changes and append exact results without rewriting prior evidence.
 
 ## Required implementation sequence
 
-1. Inspect root and both submodule statuses, committed pointers, recent history, active processes, disk, and exact diffs. Preserve the two currently modified submodule pointers unless explicitly authorized to reconcile them.
+1. Inspect root and submodule statuses, committed pointers, recent history, active processes, disk, and exact diffs. Preserve the unrelated `modules/rehab-video-maker` modification and `.npm-cache/`; do not broaden the task into submodule reconciliation.
 2. Decide and document the submodule branch/pointer strategy. Amend the relevant submodule plan/changelog first if changing its architecture. Do not mix unrelated `riga` work into this task.
-3. Finish the typed canonical source-site aggregate on top of NIP's source registry and migration 25. Add full profile validation, create/list/get/replace/archive, optimistic concurrency, transactional rollback, and disposable-store tests.
+3. Finish the typed canonical source-site aggregate on top of NIP's source registry and migrations 25–26. Create/list/get/replace/archive and optimistic concurrency now have disposable-store coverage; next add rights/consent lifecycle, complete validation, bulk operations, audit/recovery, and UI/API acceptance.
 4. Implement worker, schedule, job, and per-source job-item records/services with bounded source selection (1–50), revision/idempotency rules, manual trigger, progress, diagnostics, cancellation, retry, and safe archive behavior.
 5. Port the required NIP acquisition, event, transcript, analysis, feature, and R&D capabilities into shared service functions using the canonical store. Preserve existing rights, provenance, as-of, and review gates.
 6. Implement the normative unified HTTP/MCP/Tauri contract from `docs/FINA_UNIFIED_API_MCP_SPEC.md`. Use strict schemas and one handler layer for all transports; add tool-list and envelope equivalence tests.
-7. Cut over desktop/dev/package lifecycle to one `fina-scraper` sidecar and one typed `finaApi`. Keep RIGA/TAC/book/R&D/RiskCube as separate non-product bridges where appropriate; they are not a second narrative authority.
+7. Complete the remaining desktop/package cutover and one typed `finaApi`; `dev-http` already starts one required `fina-scraper` sidecar. Keep RIGA/TAC/book/R&D/RiskCube as separate non-product bridges where appropriate; they are not a second narrative authority.
 8. Complete the unified dashboard selectors and user flows, including bulk source operations, worker/job status, evidence navigation, native-transcript preference, feature families, feature sets, and simulation-only R&D.
 9. Build the real Playwright fixture launcher. Use a fresh disposable DuckDB/lake, deterministic local feed/page/audio/transcript fixtures, and no live network or credentials. Assert one unified sidecar and no required NIP process or mapping ceremony.
 10. Run targeted Rust formatting/tests and the complete non-skipped unified Playwright journey. Append exact commands/results and any honest blockers to the appropriate evidence logs. Only after acceptance passes should intended changes be reviewed, committed, and pushed.
 
 ## Verification commands
 
-From the root, use the installed Rust toolchain and do not assume a specific `+toolchain` Cargo syntax. On the Manus sandbox, Rustup is at `~/.cargo/bin/rustup` and Rust 1.99 is installed:
+From the root, use the installed Mac Rust toolchain; verify its version first and do not assume a specific `+toolchain` Cargo syntax:
 
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
+rustc --version
+cargo --version
 git status --short
 git submodule status --recursive
+cargo fmt --manifest-path crates/nip-store/Cargo.toml -- --check
+cargo test -p nip-store canonical_source_site_archive_is_confirmed_revisioned_and_retained -- --nocapture
+cargo test -p nip-store --lib
+cd modules/fina-scraper
+cargo fmt --manifest-path Cargo.toml -- --check
+cargo test -p fina-scraper canonical_site_profile_tests -- --nocapture
+cd ../..
 npm run test:run -- src/features/narrative/__tests__
 npm run build -- --mode test
-~/.cargo/bin/rustup run 1.99.0 cargo fmt --manifest-path crates/nip-engine/Cargo.toml -- --check
-~/.cargo/bin/rustup run 1.99.0 cargo test -p nip-engine
+cargo fmt --manifest-path crates/nip-engine/Cargo.toml -- --check
+cargo test -p nip-engine
 npm run test:e2e:journey:unified
 ```
 
