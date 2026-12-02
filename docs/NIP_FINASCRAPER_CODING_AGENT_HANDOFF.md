@@ -1,107 +1,167 @@
 # Coding-Agent Handoff: Complete the NIP + fina-scraper Unification
 
-> **Status at checkpoint:** Incomplete. Do not claim the merge, launcher/UI cutover, or acceptance journey is complete. The only newly verified increment is canonical site-profile persistence plus focused health/profile HTTP-handler tests. The required non-skipped Playwright journey has not run or passed.
+> **Checkpoint:** 2026-12-02
+>
+> **Root repository:** `main` at `e196901` (`Add unified profile persistence checkpoint`), tracking `origin/main`.
+>
+> **Important status:** The unification is **not complete**. The latest root commits add the target schema/API draft, canonical site-profile persistence, a substantial unified UI/Playwright contract, and a fina-scraper storage checkpoint. They do not yet provide a running one-sidecar product. Do not claim that the merge, runtime cutover, UI cutover, or acceptance journey has passed until the non-skipped unified Playwright journey runs successfully against one fresh disposable store and one `fina-scraper` process.
 
 ## Self-contained task prompt
 
-You are taking over the implementation of the unified NIP + fina-scraper product in `/Users/zhaoli/bot/fina-builder` on the user's Mac. Continue from the current working tree; do not reset, overwrite, or discard existing edits. Your mission is to restore the previously working NIP user capabilities while adding fina-scraper's explicit site configuration and narrative/R&D capabilities, by consolidating them into **one executable, one application service graph, one canonical DuckDB/schema, one typed API, one MCP catalog, and one UI transport**. This must be a true in-process consolidation, not a facade/proxy over `nip-engine` and fina-scraper as two active backends.
+You are taking over implementation in the `fina-builder` repository. The checkout path is machine-specific; on the Manus sandbox it is `/home/ubuntu/fina-builder`, while the original handoff was written for a Mac checkout. Continue from the current worktree. Do not reset, discard, clean, or overwrite existing edits, caches, submodule work, or user data.
 
-The approved architecture, API/MCP contract, and Playwright acceptance criteria are specified in:
+Your mission is to restore NIP's proven user capabilities while incorporating fina-scraper's complete site configuration, acquisition, temporal evidence, narrative, and research capabilities into one product architecture:
 
-- `modules/fina-scraper/AGENTS.md` (always-on repository instructions and safety rules)
-- `docs/NIP_FINASCRAPER_UNIFICATION_PLAN.md` (product architecture and journey)
-- `docs/FINA_UNIFIED_API_MCP_SPEC.md` (normative endpoint/tool/record contracts)
-- `modules/fina-scraper/docs/IMPLEMENTATION_PLAN.md`
-- `modules/fina-scraper/docs/TESTING_PLAN.md`
+- one product executable: `fina-scraper`;
+- one in-process application service graph;
+- one canonical DuckDB/schema for product records;
+- one typed HTTP/Tauri API;
+- one MCP catalog over stdio and Streamable HTTP;
+- one UI transport and one desktop/dev lifecycle.
 
-Read these files and the relevant root/submodule `AGENTS.md` files before implementation. Inspect recent history and both repositories' current status first. Keep unrelated edits intact.
+This is a true consolidation target, not a permanent proxy over two active product backends. Reuse and port sound NIP domain/store/service logic into the unified runtime. Do not remove NIP behavior merely because a scraper implementation exists; preserve it through shared service and store contracts first.
 
-## Background and product outcome
+Read these documents before changing architecture or contracts:
 
-Before the scraper integration, NIP supported the core user journey: acquire podcast items individually or in large batches; discover/use transcripts; transcribe locally when needed; persist events and provenance; produce claims, entities, graphs, narrative/thesis outputs; and expose results in the dashboard. The dual-backend integration fragmented ownership and caused real user-facing failures: source create/edit/delete inconsistencies, missing source options, incomplete transcript extraction, duplicated or misleading run-state UI, worker/schedule errors, missing downstream narrative artifacts, and sidecar startup/lock conflicts.
+- `docs/NIP_FINASCRAPER_UNIFICATION_PLAN.md` — target architecture, journey, safety rules, and acceptance criteria.
+- `docs/FINA_UNIFIED_API_MCP_SPEC.md` — normative HTTP, Tauri, MCP, record, bounds, revision, and idempotency contract.
+- `modules/fina-scraper/AGENTS.md` — submodule safety rules and current scraper boundary.
+- `modules/fina-scraper/docs/IMPLEMENTATION_PLAN.md` — submodule change-control source of truth.
+- `modules/fina-scraper/docs/TESTING_PLAN.md` — submodule exit criteria.
+- `modules/fina-scraper/tests/EVIDENCE.md` — append-only verification record.
+- Relevant root and submodule history and `git status` before implementation.
 
-The desired simplified user journey is:
+## Product outcome and required journey
 
-1. Manage complete source/site profiles in one catalog, including bulk creation of 30–50 distinct sites, validation, edit/revision conflict, and archive.
-2. Manage scheduled workers against selected profiles; create/edit/enable/disable/archive, run now, and show job state and actionable **per-site** diagnostics.
-3. Acquire deterministic/local-fixture evidence into canonical events with stable source/item identity and provenance. Prefer full native transcripts; invoke local ASR only when a suitable transcript is unavailable or explicitly replaced. Convert extracted HTML to clean Markdown before narrative processing.
-4. Build and inspect entities, sentiment, Radar, timeline, graph, claims, hypotheses, and engineered/reusable features from selected events. Persist outputs and provenance and navigate back to original events.
-5. In the R&D UI, run a reproducible simulation-only baseline, feature ablation, and A/B comparison on a bounded fixture dataset. Never place live trades or orders.
+The intended user journey is:
 
-The final desktop and `dev_http` experience must start/use only the unified `fina-scraper` runtime. No source-to-NIP mapping/approval detour should be required except an explicitly applicable rights/consent action. Do not remove old NIP behavior merely because a scraper implementation exists; port/refactor NIP behavior into the shared service/store first.
+1. Create, edit, validate, bulk-create, bulk-edit, disable, and archive complete source/site profiles. Profiles include identity, locator, source kind, rights/consent metadata, discovery, politeness, extraction, transcript/ASR, NLP, Alpaca, bars, and EDGAR settings. Site identity is immutable in-place and guarded by revisions.
+2. Create and manage scheduled workers targeting selected profiles. Support enable/disable/archive, cadence, run-now, bounded acquisition limits, per-site progress, per-site diagnostics, cancellation/retry policy, and idempotent jobs. One worker action must not make unrelated rows appear to be running.
+3. Acquire deterministic local-fixture evidence into canonical NIP events with stable source/item identity, exact content hash, publication/ingestion/as-of timestamps, and provenance. Prefer a complete native transcript; invoke local ASR only when no suitable transcript exists or replacement is explicitly requested. Convert HTML to clean Markdown.
+4. Build and inspect entities, sentiment, Radar, timeline, graph, claims, hypotheses, and engineered/reusable feature sets. Every result must preserve algorithm/version/input provenance and navigation back to canonical events.
+5. Run a bounded simulation-only R&D baseline, feature ablation, and A/B comparison. Persist datasets, feature-set revisions, variants, metrics, artifacts, and reproducibility metadata. Never submit live trades or orders.
 
-## Hard principles and data-safety rules
+The final desktop and `dev_http` paths must use only the unified `fina-scraper` product runtime. No source-to-NIP mapping/approval detour should be required except a rights or provider-consent action that is genuinely applicable. Existing NIP gates remain mandatory, but should be integrated into the unified source or operation flow.
 
-- `fina-scraper` is the final single executable and owns one in-process service graph, one schema/store, and one host lifecycle. Do not retain `nip-engine` as a required process or create a forwarding facade.
-- NIP's existing DuckDB/schema is the canonical product store. Scraper YAML inventories, SQLite run state, Parquet outputs, and per-site schedule files are explicit import/export/archive formats only—not live authorities.
-- **Never auto-import, seed, migrate, replay, or reacquire user history at startup.** Any migration must be a separate explicit operation, dry-run-first, inventory/hash/count validated, checkpointed, idempotent, and tested on copied fixtures. Do not open or alter the user's lake/database for tests.
-- All tests use fresh disposable DuckDB paths and deterministic local fixtures. Do not contact live TTU; do not use live credentials, execute trades, or send orders.
-- Do not delete caches or user data. The user explicitly declined cache deletion and later freed disk space manually. Preserve all current caches, including `.npm-cache/`.
-- Do not stop services/processes without authorization. A prior process observation showed a desktop `nip-engine` holding the user's DB, but that PID is historical; re-check before any lifecycle action. A process-list command was denied by local policy at the latest checkpoint; no process was stopped.
-- Use the system Rust toolchain on this Mac (observed Rust/Cargo 1.99.0). Rust 1.100 was requested only for cloud-VM work; do not switch environments.
-- Stdio MCP must emit JSON-RPC only on stdout; diagnostics go to stderr. Streamable HTTP binds loopback by default and enforces strict host/origin policy. MCP callers cannot choose store paths, executables, environment variables, or secrets.
-- Preserve provenance, consent/rights, point-in-time semantics, idempotency, append-only histories where required, and explicit safe/actionable failures. Never silently treat response truncation as ingestion policy.
-- Follow the submodule's change-control rule: amend `docs/IMPLEMENTATION_PLAN.md` and `docs/CHANGELOG.md` first for scope/architecture changes. `tests/EVIDENCE.md` is append-only. Keep `.agents/skills/` and `.claude/skills/` identical if tool catalog changes.
-- User's standing delivery instruction is to inspect history and commit/push intended fixes. Do not commit or push incomplete/unverified work; after acceptance passes, review the exact staged diff and commit/push only intended changes, preserving unrelated work.
+## Non-negotiable safety and architecture rules
 
-## Verified state at checkpoint (2026-12-02)
+- NIP's existing DuckDB/schema is the initial canonical product store. fina-scraper YAML profiles, SQLite state, Parquet outputs, and per-site schedule files are compatibility/import/export/archive inputs, not competing live product authorities.
+- The final product has one `fina-scraper` executable and one service graph. Do not retain `nip-engine` as a required product sidecar or add a permanent forwarding facade.
+- Do not automatically import, seed, replay, or reacquire existing user history at startup. Any migration must be a separately invoked, dry-run-first, inventory/hash/count-validated, checkpointed, idempotent operation tested on copied fixtures.
+- Never delete or rewrite user data, caches, legacy lake files, or unrelated edits. Do not clean `.npm-cache`, `/tmp` contents belonging to another task, or existing data roots to make tests pass.
+- All tests use fresh disposable DuckDB/lake paths and deterministic local fixtures. Do not contact live TTU, use live credentials, execute trades, or send orders.
+- MCP callers cannot choose arbitrary store paths, executables, environment variables, shell commands, or secrets. Stdio stdout is JSON-RPC only; diagnostics belong on stderr. HTTP binds loopback by default and enforces host/origin policy.
+- Preserve rights/consent, provenance, point-in-time visibility, revisions, append-only histories where required, idempotency, and typed actionable errors. Never interpret a response limit as an ingestion limit or silently replay records.
+- Do not expose or request secrets. Alpaca credentials, if ever required by a later explicitly authorized phase, remain environment/secure-vault inputs only.
+- The fina-scraper submodule currently has its own `AGENTS.md` and implementation plan. Amend its plan and changelog before scope/architecture changes; append exact verification to `modules/fina-scraper/tests/EVIDENCE.md`; keep `.agents/skills/` and `.claude/skills/` identical.
 
-### Recent history / repository state
+## Exact repository state after the latest pull
 
-- Root repository branch is `main` at `c2e0a93` (`Draft unified FINA API and schema foundation`), tracking `origin/main` at the time inspected. Recent history was reviewed.
-- fina-scraper submodule is at `4404dd5` (`Expose complete scraper profile management via MCP`), tracking its origin branch at the time inspected.
-- Root has existing modified files: `crates/nip-engine/src/main.rs`, `crates/nip-store/src/lib.rs`, `modules/fina-scraper` (submodule changes), `modules/rehab-video-maker` (unrelated; preserve), and `playwright/unified-narrative-overhaul.spec.ts`; `.npm-cache/` is untracked and must be preserved.
-- fina-scraper submodule has edits in `AGENTS.md`, `Cargo.lock`, `crates/fina-scraper/Cargo.toml`, `crates/fina-scraper/src/mcp.rs`, `docs/CHANGELOG.md`, `docs/IMPLEMENTATION_PLAN.md`, `docs/TESTING_PLAN.md`, and `tests/EVIDENCE.md`. Do not reset/revert these as a shortcut.
-- Disk was recently reported with about 62 GiB free after the user manually freed space. Earlier builds hit disk exhaustion. Never clean caches to address space.
+### Root repository
 
-### Already implemented and checked
+- `HEAD` and `origin/main`: `e196901` — `Add unified profile persistence checkpoint`.
+- Recent relevant root commits, newest first:
+  - `e196901` — adds canonical `FinaSiteProfile` persistence, revision conflict tests, nested startup-error details, and tightens the unified Playwright transcript assertions.
+  - `c2e0a93` — adds migration `0025_fina_unified_runtime.sql`, the draft unified API/MCP specification, and the unified Playwright journey.
+  - `8b622b7`, `b41a35c` — revise the consolidation plan and define the one-runtime target.
+  - `04777d4` — adds unified transport/desktop scaffolding, but it remains transitional.
+- Root working tree contains pre-existing submodule pointer changes that must be preserved:
+  - `modules/fina-scraper` is checked out at `0cb4b75`, while the committed root pointer at `e196901` is `db67649`.
+  - `modules/riga` is checked out at `d874d45`, while the committed root pointer is `db6a464`.
+  - These appear as submodule `M` status and show rewinds relative to the committed pointers. Do not reset either submodule or stage their pointer changes unless the user explicitly authorizes reconciling and committing them.
+- The latest root commit itself modified only the profile persistence/checkpoint files and the root submodule pointer recorded in that commit; it did not complete runtime cutover.
 
-- v25 DuckDB migration `crates/nip-store/migrations/0025_fina_unified_runtime.sql` adds canonical site-profile/current-revision tables plus worker/job/feature/research foundation tables. Migration is additive and creates no source/profile/worker records or imports.
-- Root `nip-store` has `FinaSiteProfile` persistence. Profile revisions and current profile write atomically; optimistic revision conflicts are rejected; current profile must reference an existing `nip_sources` row.
-- fina-scraper has a shared `Arc<Mutex<Store>>` within `run_mcp`, canonical list/get/save helpers, and Axum routes `/api/v1/health`, `/api/v1/site-profiles`, and `/api/v1/site-profiles/{source_id}`. The MCP profile handlers call those canonical helpers.
-- The health test asserts runtime `fina-scraper`, store readiness, and schema version 25. The profile handler test uses a disposable DuckDB and checks list/get/save, the TTU fixture profile selector, successful revision change, stale revision conflict, and missing profile.
-- The test name is slightly broader than its body: it exercises the HTTP handlers and shared helper functions; it does **not** yet execute JSON-RPC `tools/list`/MCP `tools/call` end-to-end.
-- TTU Playwright draft was corrected to configure a coherent local podcast/feed/profile and to require the expected episode plus the full native transcript marker. Playwright discovery previously found one test, but discovery is not execution.
-- Static checks passed after the latest health-test assertion: `rustfmt --edition 2021 --check modules/fina-scraper/crates/fina-scraper/src/mcp.rs`, root `git diff --check`, and submodule `git diff --check`.
-- Exact disposable-store tests passed: `cargo test -p nip-store canonical_site_profile_saves_revision_history_and_rejects_stale_updates -- --nocapture` (1 passed); `cargo test --manifest-path modules/fina-scraper/Cargo.toml canonical_profile_mcp_and_http_handlers_share_revisioned_duckdb_store -- --nocapture` (1 passed). An earlier `cargo test -p nip-store fina_site_profile -- --nocapture` matched zero tests and is not a pass.
-- These precise results were appended to `modules/fina-scraper/tests/EVIDENCE.md`.
+### Implemented root foundation
 
-### Remaining known blockers (must not be obscured)
+- Migration `crates/nip-store/migrations/0025_fina_unified_runtime.sql` adds destination tables for site profiles/revisions, workers, jobs, feature definitions/values/sets, and research foundations. It is additive and does not import or create user records.
+- `crates/nip-store/src/lib.rs` now has `FinaSiteProfile` read/list/save methods. Save validates basic identity/kind/schema/JSON bounds, requires an existing `nip_sources` row, writes the profile revision and active row atomically, and rejects stale revision hashes.
+- Focused root store coverage verifies profile revision history, atomic updates, and stale-update rejection on a disposable DuckDB. This is persistence foundation only; it is not the complete source/profile aggregate.
+- The current implementation checkpoint adds NIP-owned `NipService` profile list/get/save methods and strict MCP tools (`list_site_profiles`, `get_site_profile`, `save_site_profile`). The write path maps stale revisions, missing canonical sources, and invalid profiles to typed actionable errors and does not write scraper configuration or legacy lake files. `cargo check -p nip-engine`, the profile store test, and the full `nip-engine` library suite pass; this does not close the aggregate or unified-runtime blockers below.
+- `playwright/unified-narrative-overhaul.spec.ts` describes the intended real dashboard journey: single profile CRUD, 40-profile bulk validation/commit, pagination and subset updates, worker CRUD/run, native transcript/provenance, eight narrative families, feature-set creation, simulation R&D baseline/ablation/A-B, manual rerun, and worker archive.
+- The unified Playwright journey is intentionally skipped unless `PLAYWRIGHT_FINA_UNIFIED=on`, and its source comment states that the current dual-backend UI does not yet implement all selectors. Discovery or compilation is not acceptance.
 
-- Source and site profile are not one transactional aggregate. Create/update/archive semantics for identity + rights + complete profile are missing from canonical APIs; profile save only works for an already-existing NIP source.
-- Worker/schedule/job tables exist in migration, but canonical typed Store/service APIs and UI/HTTP/MCP CRUD/run/progress are missing.
-- Current fina-scraper MCP surface still includes old YAML-backed site operations (including legacy partial edit/create/archive paths); this can make writes invisible to the canonical profile list. Remove or replace these live YAML operations only as their canonical counterparts are implemented. Do not leave mixed authorities.
-- The HTTP surface is only health and profile routes plus `/mcp`, not the normative `/sources`, bulk validate/upsert, workers, jobs, events, transcripts, narrative, feature-set, and research routes. The catalog has not yet been rebuilt to the namespaced unified catalog in the spec.
-- `main.rs` MCP startup still calls `require_lake_dir()` and builds config around legacy `NIP_LAKE_DIR`. Keep any legacy lake operations explicit and host-controlled, but make the canonical database configuration coherent and avoid requiring a second runtime or conflicting DB ownership.
-- `scripts/dev-http.mjs` still launches `nip-engine` as required and fina-scraper as optional. Tauri `src-tauri/src/nip_http.rs` still starts `nip-engine`. Do not cut these over to a profile-only host.
-- The dashboard still has split NIP/scraper and R&D transports; it does not dispatch all user journeys through one typed `finaApi` to one service.
-- `playwright.config.ts` only starts the old TTU-shaped fixture/NIP service under `PLAYWRIGHT_NIP=on`; the unified test uses `PLAYWRIGHT_FINA_UNIFIED=on`, so it does not yet launch the exact one unified runtime plus fixture setup.
-- Full journey has not passed: no verified single-site CRUD + 30–50 bulk CRUD + worker schedule/run + selected-site diagnostics + TTU full transcript + conditional transcription + narrative/provenance/navigation + R&D simulation baseline/ablation/A-B journey.
-- Current compile emits warnings for unused `put` import and old YAML helper functions; decide intentionally whether helpers are test-only, explicit import/export, or obsolete, rather than suppressing warnings blindly.
+### Current runtime reality
+
+- `scripts/dev-http.mjs` still builds/starts `nip-engine` on port 8794 as a required service.
+- The fina-scraper HTTP MCP service on port 8798 is still optional and is launched through `scripts/fina-scraper-mcp-http.mjs` when its binary and `NIP_LAKE_DIR` are available.
+- `package.json` still exposes `npm run nip:http` and builds separate NIP and fina-scraper sidecars.
+- Tauri still starts/owns the NIP HTTP path. The UI still contains transitional NIP/scraper adapters and has not been fully routed through one generated/typed `finaApi`.
+- Therefore the single-sidecar, one-store, no-required-`nip-engine` acceptance criterion is not met.
+
+### Current fina-scraper submodule reality
+
+The checked-out submodule `0cb4b75` is `feat: unify scraper storage under NIP lake` and includes a large storage/MCP/e2e update. Its current `AGENTS.md` still describes the scraper as a standalone Parquet-lake product whose boundaries include “must NOT write to fina-builder's DuckDB/TAC lake,” while the root unification plan targets the opposite final product boundary: NIP DuckDB is canonical and scraper files become compatibility inputs. This is an architecture conflict that must be resolved deliberately through the submodule's plan/change-control process; do not silently make one document diverge from the other.
+
+The root committed pointer is not the same as the currently checked-out submodule commit. First determine whether the desired next step is to work from the checked-out `0cb4b75` line, restore the committed `db67649` line, or explicitly reconcile them. Do not assume a submodule hash from an old handoff is current.
+
+## Remaining implementation blockers
+
+1. **Canonical source-site aggregate is incomplete.** Profile persistence currently requires an already-existing NIP source. Implement a typed aggregate containing immutable source ID, display name, locator, source kind, rights/consent state, enabled/archive state, complete validated profile, revision, timestamps, and audit/recovery information. Implement transactional create/read/list/replace/archive and rollback/revision-conflict tests.
+2. **Worker/schedule/job APIs are incomplete.** Migration tables exist, but typed store/service handlers and UI/HTTP/MCP CRUD, run-now, schedule, progress, per-site diagnostics, cancellation, retry, and idempotency are not complete in the unified runtime.
+3. **Legacy YAML-backed scraper operations remain a second write authority.** Replace or explicitly demote old live YAML profile/schedule/create/edit/archive operations as their canonical DuckDB counterparts land. Do not leave writes that can disappear from the canonical profile catalog.
+4. **The normative unified API/MCP catalog is not implemented.** The required `/api/v1/*` endpoints, `fina_api_request` bridge, strict namespaced `system__`, `sources__`, `workers__`, `jobs__`, `events__`, `transcripts__`, `narrative__`, `features__`, and `research__` tools, envelopes, bounds, and equivalent stdio/HTTP behavior remain to be built and tested.
+5. **NIP capabilities are not fully ported into the unified service.** Acquisition, canonical event/transcript handling, conditional ASR, claims/entities/sentiment/graph/thesis, feature builds, and R&D operations must use the unified service/store rather than separate NIP handlers or compatibility bridges.
+6. **Runtime and desktop cutover is incomplete.** Update Tauri lifecycle, `scripts/dev-http.mjs`, sidecar packaging, health/capabilities, and renderer transport so one `fina-scraper` runtime owns the product store. Remove old NIP startup only after equivalent unified paths exist and pass acceptance.
+7. **The unified UI is incomplete.** Implement the selectors and flows specified by `unified-narrative-overhaul.spec.ts`; route all relevant source, worker, evidence, narrative, feature-set, and R&D operations through one typed `finaApi`.
+8. **The real acceptance setup is incomplete.** `playwright.config.ts` and launch scripts must start one fresh unified runtime plus deterministic local RSS/episode fixtures. The primary journey must run non-skipped against the actual dashboard, not mocked API calls or a handler-only test.
+9. **Cross-repository plan alignment is unresolved.** The root target plan and the submodule implementation plan currently describe different ownership/storage boundaries. Resolve this before deep implementation, documenting the decision and preserving the submodule's append-only evidence/change-control rules.
 
 ## Required implementation sequence
 
-1. **Establish clean working context:** inspect root/submodule `git status`, history, current processes, disk, project instructions, and exact current diffs. Preserve all unrelated work and caches. Rerun formatting/diff checks if files changed. Never assume an old PID is current.
-2. **Finish canonical source-site aggregate:** define a typed `SourceSite` contract in shared domain/service code; include immutable source ID, display name, locator, source kind, rights/consent state, enabled/archive state, complete validated SiteConfig, revision, and timestamps. Use the existing NIP source registry and v25 profile revision tables, and implement transactional create/read/list/replace/archive with optimistic concurrency, ID immutability, audit/recovery, and clear errors. Ensure worker/event/source references remain valid. Test rollback and revision conflict on disposable stores.
-3. **Implement worker/schedule/job store and service layer:** typed records, validation/bounds (1–50 source IDs), revisions, soft delete/archive, idempotency, manual trigger, per-source job items, bounded progress and safe diagnostics, cancellation/retry policies. Use the v25 tables and one store; do not implement a second DB or rely on YAML schedule files.
-4. **Port the needed NIP capability layer in-process:** acquisition (item and batch semantics), canonical event/evidence/provenance, native transcript discovery, conditional local ASR, claims/entities/sentiment/graph/thesis and event navigation. Preserve existing NIP gates and provenance. Port narrative/R&D operations needed by the approved user journey. Local test adapters/fixture data must not become product facades.
-5. **Expose one typed API and MCP catalog:** implement the endpoints and namespaced tools in `docs/FINA_UNIFIED_API_MCP_SPEC.md` through shared service functions, with strict schemas, bounds, revision/idempotency behavior, consistent envelopes, and equivalent stdio/Streamable HTTP results. Health/capabilities must truthfully list supported namespaces, versions, store readiness, and optional features. Do not claim capabilities that are not implemented.
-6. **Cut over desktop/dev/UI only after service paths exist:** route renderer operations through one typed `finaApi`; update Tauri lifecycle/IPC and `scripts/dev-http.mjs` so exactly one `fina-scraper` product sidecar owns the canonical store. Maintain unrelated RIGA/TAC bridges as separate non-product services where appropriate; do not mistake them for a second NIP backend. Retire old dispatchers/launchers only when the unified paths replace their behavior.
-7. **Wire the real Playwright acceptance setup:** one Playwright-managed fresh disposable DuckDB, one `fina-scraper` process, deterministic local TTU-shaped RSS + episode page fixture, no live TTU/network. The actual dashboard must perform the entire approved journey. No mocked renderer/API can count. Assert full transcript marker and transcript completeness, clean Markdown without `<p>` artifacts, correct event navigation/provenance, per-site worker states/diagnostics, and no unrelated rows changing to “running.”
-8. **Run the primary acceptance journey non-skipped:** single source CRUD, bulk 30–50 profiles including validation and subset edits, worker/schedule CRUD and manual trigger, fixture acquisition/event evidence, native transcript or conditional local transcription, all narrative families/provenance/results after navigation/refresh, and simulation-only reproducible baseline + ablation + A/B metrics/artifacts. Assert exactly one unified product sidecar and no required `nip-engine` process/source mapping.
-9. Run only targeted Rust/contract checks needed to diagnose, plus the full Playwright acceptance. Append exact command/results and blockers to `tests/EVIDENCE.md`. Review both repositories' final diffs and ensure no user data/cache changes. Then commit/push only intended files after the journey passes.
+1. Inspect root and both submodule statuses, committed pointers, recent history, active processes, disk, and exact diffs. Preserve the two currently modified submodule pointers unless explicitly authorized to reconcile them.
+2. Decide and document the submodule branch/pointer strategy. Amend the relevant submodule plan/changelog first if changing its architecture. Do not mix unrelated `riga` work into this task.
+3. Finish the typed canonical source-site aggregate on top of NIP's source registry and migration 25. Add full profile validation, create/list/get/replace/archive, optimistic concurrency, transactional rollback, and disposable-store tests.
+4. Implement worker, schedule, job, and per-source job-item records/services with bounded source selection (1–50), revision/idempotency rules, manual trigger, progress, diagnostics, cancellation, retry, and safe archive behavior.
+5. Port the required NIP acquisition, event, transcript, analysis, feature, and R&D capabilities into shared service functions using the canonical store. Preserve existing rights, provenance, as-of, and review gates.
+6. Implement the normative unified HTTP/MCP/Tauri contract from `docs/FINA_UNIFIED_API_MCP_SPEC.md`. Use strict schemas and one handler layer for all transports; add tool-list and envelope equivalence tests.
+7. Cut over desktop/dev/package lifecycle to one `fina-scraper` sidecar and one typed `finaApi`. Keep RIGA/TAC/book/R&D/RiskCube as separate non-product bridges where appropriate; they are not a second narrative authority.
+8. Complete the unified dashboard selectors and user flows, including bulk source operations, worker/job status, evidence navigation, native-transcript preference, feature families, feature sets, and simulation-only R&D.
+9. Build the real Playwright fixture launcher. Use a fresh disposable DuckDB/lake, deterministic local feed/page/audio/transcript fixtures, and no live network or credentials. Assert one unified sidecar and no required NIP process or mapping ceremony.
+10. Run targeted Rust formatting/tests and the complete non-skipped unified Playwright journey. Append exact commands/results and any honest blockers to the appropriate evidence logs. Only after acceptance passes should intended changes be reviewed, committed, and pushed.
 
-## Acceptance and exit criteria
+## Verification commands
 
-The task is **not complete** until all of these are true:
+From the root, use the installed Rust toolchain and do not assume a specific `+toolchain` Cargo syntax. On the Manus sandbox, Rustup is at `~/.cargo/bin/rustup` and Rust 1.99 is installed:
 
-- The dashboard runs the full non-skipped deterministic Playwright journey against one unified `fina-scraper` process and a fresh disposable DuckDB.
-- All required CRUD paths work and persist across reload, including 30–50 site profiles, worker/schedule/job CRUD/trigger/progress, and narrative/research records.
-- The TTU-shaped fixture acquisition selects the right feed item and extracts the full native transcript from `#player-transcript`, converts HTML to clean Markdown, and proves the result is not the preview or ASR fallback. Diagnostics are visible per site/item/job.
-- Every narrative output links back to exact canonical events/content/transcript and has provenance/version/as-of metadata; UI can navigate to original event and retain outputs after refresh.
-- Baseline, ablation, and A/B research runs are inspectable and reproducible and cannot execute live orders.
-- Desktop and `dev_http` launch/use the single sidecar/store; renderer routes through the single typed API; no required `nip-engine` process or split NIP/scraper product catalog remains.
-- Targeted Rust formatting/build/tests and relevant Playwright run pass; evidence logs exact commands/results. No test touched user data or a live TTU site; caches remain intact.
-- The final diff is reviewed; unrelated modifications are preserved; intended changes are committed and pushed. Report any migration limitations without modifying existing user data.
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"
+git status --short
+git submodule status --recursive
+npm run test:run -- src/features/narrative/__tests__
+npm run build -- --mode test
+~/.cargo/bin/rustup run 1.99.0 cargo fmt --manifest-path crates/nip-engine/Cargo.toml -- --check
+~/.cargo/bin/rustup run 1.99.0 cargo test -p nip-engine
+npm run test:e2e:journey:unified
+```
 
-A skipped test, test discovery, handler-only test, partial profile slice, or successful compilation does not satisfy the Playwright exit gate.
+The unified E2E command is not a pass merely because it is discovered or skipped. It must run with `PLAYWRIGHT_FINA_UNIFIED=on` against the actual unified host and disposable fixture setup. If the host is not implemented, record that as a blocker rather than weakening the test.
+
+For the submodule, follow `modules/fina-scraper/AGENTS.md` and its current testing plan. Use disposable roots and append evidence:
+
+```sh
+cd modules/fina-scraper
+export PATH="$HOME/.cargo/bin:$PATH"
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test --workspace
+./scripts/e2e.sh
+```
+
+Do not run tests against the user's configured lake or database. Do not append claims of a phase exit without exact command/output evidence.
+
+## Acceptance and completion criteria
+
+This handoff is complete only when all of the following are true:
+
+- One `fina-scraper` process owns the canonical service/store path for desktop and `dev_http`.
+- The dashboard performs source/profile CRUD and 30–50-row bulk operations with validation, revision conflicts, archive/disable behavior, and persistence across reload.
+- Worker/schedule/job CRUD, run-now, progress, cancellation/retry policy, and per-site diagnostics work without unrelated status changes.
+- Fixture acquisition produces canonical events with exact provenance and stable identity; native transcript extraction is preferred and conditional ASR is proven separately.
+- All requested narrative feature families and R&D simulation baseline/ablation/A-B records are persisted, inspectable, reproducible, and linked to canonical evidence.
+- Unified HTTP, Tauri, and MCP transports call the same service functions and return equivalent typed envelopes.
+- The non-skipped Playwright journey passes against one fresh disposable store and deterministic local fixtures.
+- Targeted Rust/frontend checks and relevant full checks pass; exact evidence is recorded.
+- No user data, legacy lake, TAC lake, secret, or unrelated submodule work was changed or deleted.
+- The final staged diff is reviewed and only intended files are committed and pushed.
+
+A successful profile persistence test, a handler-only test, a skipped Playwright test, or a successful build alone is not an acceptance pass.

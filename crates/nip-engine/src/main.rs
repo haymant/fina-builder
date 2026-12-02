@@ -1,7 +1,8 @@
 use std::{
     collections::HashMap,
-    env, fs,
+    env,
     error::Error,
+    fs,
     net::SocketAddr,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -2258,6 +2259,84 @@ impl NipMcp {
     }
 
     #[tool(
+        description = "List canonical site profiles stored by NIP. This reads the NIP profile catalog and never reads scraper configuration or legacy lake files."
+    )]
+    fn list_site_profiles(&self) -> CallToolResult {
+        match self
+            .service
+            .lock()
+            .map_err(|_| "NIP service lock failed".to_owned())
+            .and_then(|service| service.site_profiles().map_err(|error| error.to_string()))
+        {
+            Ok(profiles) => structured_success(serde_json::to_value(profiles).unwrap()),
+            Err(error) => structured_error("storage_unavailable", error),
+        }
+    }
+
+    #[tool(
+        description = "Read one canonical site profile by source ID. The profile is returned only from NIP's authoritative catalog."
+    )]
+    fn get_site_profile(
+        &self,
+        Parameters(params): Parameters<SiteProfileIdParams>,
+    ) -> CallToolResult {
+        let source_id = match SourceId::new(params.source_id) {
+            Ok(source_id) => source_id,
+            Err(error) => return structured_error("invalid_request", error.message),
+        };
+        match self.service.lock() {
+            Ok(service) => match service.site_profile(&source_id) {
+                Ok(Some(profile)) => structured_success(serde_json::to_value(profile).unwrap()),
+                Ok(None) => structured_error("not_found", "canonical site profile was not found"),
+                Err(error) => structured_error("storage_unavailable", error.to_string()),
+            },
+            Err(_) => structured_error("internal", "NIP service lock failed"),
+        }
+    }
+
+    #[tool(
+        description = "Create or replace a canonical site profile. The source must already exist; updates require the current revision hash. This operation never writes scraper YAML, SQLite, or Parquet."
+    )]
+    fn save_site_profile(
+        &self,
+        Parameters(params): Parameters<SaveSiteProfileParams>,
+    ) -> CallToolResult {
+        let source_id = match SourceId::new(params.source_id) {
+            Ok(source_id) => source_id,
+            Err(error) => return structured_error("invalid_request", error.message),
+        };
+        match self.service.lock() {
+            Ok(mut service) => match service.save_site_profile(
+                &source_id,
+                &params.site_kind,
+                params.profile_schema_version,
+                &params.profile_json,
+                params.enabled,
+                params.expected_revision.as_deref(),
+            ) {
+                Ok(profile) => structured_success(serde_json::to_value(profile).unwrap()),
+                Err(NipError::Storage(nip_store::StoreError::FinaSiteProfileRevisionConflict)) => {
+                    structured_error(
+                        "revision_conflict",
+                        "canonical site profile revision is stale",
+                    )
+                }
+                Err(NipError::Storage(nip_store::StoreError::FinaSiteProfileSourceNotFound)) => {
+                    structured_error(
+                        "source_not_found",
+                        "canonical source must exist before its profile can be saved",
+                    )
+                }
+                Err(NipError::Storage(nip_store::StoreError::InvalidFinaSiteProfile)) => {
+                    structured_error("invalid_request", "site profile is invalid")
+                }
+                Err(error) => structured_error("save_failed", error.to_string()),
+            },
+            Err(_) => structured_error("internal", "NIP service lock failed"),
+        }
+    }
+
+    #[tool(
         description = "Report read-only mappings from NIP-observed fina-scraper profiles to canonical NIP sources. Unresolved or ambiguous profiles are not auto-created or auto-approved."
     )]
     fn list_acquisition_source_bindings(&self) -> CallToolResult {
@@ -4005,6 +4084,31 @@ struct SetStateParams {
 struct ListSourcesParams {
     /// Include soft-removed sources. Defaults to false.
     include_removed: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SiteProfileIdParams {
+    source_id: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SaveSiteProfileParams {
+    source_id: String,
+    /// rss | html | podcast | api | bars
+    site_kind: String,
+    profile_schema_version: u32,
+    /// A JSON object serialized as a string so the profile hash is computed over the exact payload.
+    profile_json: String,
+    #[serde(default = "default_profile_enabled")]
+    enabled: bool,
+    /// Required when replacing an existing profile; omit only for the first revision.
+    expected_revision: Option<String>,
+}
+
+fn default_profile_enabled() -> bool {
+    true
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

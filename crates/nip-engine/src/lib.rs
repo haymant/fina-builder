@@ -36,10 +36,10 @@ use nip_domain::{
 };
 use nip_store::{
     AcquisitionBinding, AcquisitionDerivationResult, AcquisitionIngestResult,
-    AcquisitionTranscriptRecord, NipClaimAnnotationRecord, NipClaimEntityLinkRecord,
-    NipClaimRelationRecord, NipClaimReviewRecord, NipEntityMentionRecord, NipEntityRecord,
-    NipEntityResolutionRecord, NipFeatureSnapshotRecord, SnapshotManifest, Store, StoreError,
-    SubscriptionFetchStateUpdate, VideoProjectDeleteResult,
+    AcquisitionTranscriptRecord, FinaSiteProfile, NipClaimAnnotationRecord,
+    NipClaimEntityLinkRecord, NipClaimRelationRecord, NipClaimReviewRecord, NipEntityMentionRecord,
+    NipEntityRecord, NipEntityResolutionRecord, NipFeatureSnapshotRecord, SnapshotManifest, Store,
+    StoreError, SubscriptionFetchStateUpdate, VideoProjectDeleteResult,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1009,6 +1009,34 @@ impl NipService {
 
     pub fn sources(&self, include_removed: bool) -> Result<Vec<NarrativeSource>, NipError> {
         Ok(self.store.sources(include_removed)?)
+    }
+
+    pub fn site_profiles(&self) -> Result<Vec<FinaSiteProfile>, NipError> {
+        Ok(self.store.fina_site_profiles()?)
+    }
+
+    pub fn site_profile(&self, source_id: &SourceId) -> Result<Option<FinaSiteProfile>, NipError> {
+        Ok(self.store.fina_site_profile(source_id.as_str())?)
+    }
+
+    pub fn save_site_profile(
+        &mut self,
+        source_id: &SourceId,
+        site_kind: &str,
+        profile_schema_version: u32,
+        profile_json: &str,
+        enabled: bool,
+        expected_revision: Option<&str>,
+    ) -> Result<FinaSiteProfile, NipError> {
+        Ok(self.store.save_fina_site_profile(
+            source_id.as_str(),
+            site_kind,
+            profile_schema_version,
+            profile_json,
+            enabled,
+            expected_revision,
+            Utc::now(),
+        )?)
     }
 
     /// Report explicit worker-to-NIP source matches. This is deliberately
@@ -3318,7 +3346,7 @@ mod tests {
         let health = service.health();
         assert_eq!(health.service, "nip-engine");
         assert_eq!(health.readiness, Readiness::Ready);
-        assert_eq!(health.schema_version, 24);
+        assert_eq!(health.schema_version, 25);
 
         let capabilities = service.capabilities();
         assert!(capabilities.features.duckdb_store);
@@ -5072,7 +5100,7 @@ mod tests {
     fn f2_migration_applies_on_fresh_temp_data_dir_and_thesis_round_trips_via_service() {
         let temp = tempdir().unwrap();
         let mut service = service_at(temp.path());
-        assert_eq!(service.health().schema_version, 24);
+        assert_eq!(service.health().schema_version, 25);
 
         let now: DateTime<Utc> = "2026-11-24T16:00:00Z".parse().unwrap();
         let thesis = ThesisRecord {
