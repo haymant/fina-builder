@@ -709,6 +709,109 @@ impl Store {
             .map_err(StoreError::from)
     }
 
+    /// Create the unified source/site aggregate in one transaction. The
+    /// source registry row and the first complete profile revision must never
+    /// become visible independently, otherwise a profile can be listed without
+    /// an acquisition identity (or vice versa).
+    pub fn create_fina_source_site(
+        &mut self,
+        source_id: &str,
+        source_kind: SourceKind,
+        display_name: &str,
+        locator: Option<&str>,
+        rights_statement: Option<&str>,
+        profile_site_kind: &str,
+        profile_schema_version: u32,
+        profile_json: &str,
+        enabled: bool,
+        now: DateTime<Utc>,
+    ) -> Result<FinaSiteProfile, StoreError> {
+        if source_id.trim().is_empty()
+            || display_name.trim().is_empty()
+            || profile_schema_version == 0
+            || !matches!(
+                profile_site_kind,
+                "rss" | "html" | "podcast" | "api" | "bars"
+            )
+        {
+            return Err(StoreError::InvalidFinaSiteProfile);
+        }
+        let profile_value: Value =
+            serde_json::from_str(profile_json).map_err(|_| StoreError::InvalidFinaSiteProfile)?;
+        if !profile_value.is_object() {
+            return Err(StoreError::InvalidFinaSiteProfile);
+        }
+        let normalized_json = serde_json::to_string(&profile_value)?;
+        let revision_payload = serde_json::to_vec(&(
+            source_id,
+            profile_site_kind,
+            profile_schema_version,
+            enabled,
+            &profile_value,
+        ))?;
+        let revision_hash = format!("{:x}", Sha256::digest(revision_payload));
+        let source =
+            SourceId::new(source_id.to_owned()).map_err(|_| StoreError::InvalidFinaSiteProfile)?;
+        let transaction = self.connection.transaction()?;
+        let exists: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM nip_sources WHERE source_id = ?)",
+            params![source_id],
+            |row| row.get(0),
+        )?;
+        if exists {
+            return Err(StoreError::FinaSiteProfileRevisionConflict);
+        }
+        transaction.execute(
+            "INSERT INTO nip_sources
+                (source_id, source_type, source_kind, display_name, locator, rights_status,
+                 rights_statement, topics_json, state, poll_interval_minutes, per_scan_limit,
+                 notes, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, 'unreviewed', ?, '[]', 'active', 360, 3, NULL, ?, ?)",
+            params![
+                source.as_str(),
+                source_kind.coarse_type(),
+                source_kind.as_str(),
+                display_name,
+                locator,
+                rights_statement,
+                now,
+                now,
+            ],
+        )?;
+        transaction.execute(
+            "INSERT INTO fina_site_profile_revisions
+                (source_id, revision_hash, site_kind, profile_schema_version, profile_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)",
+            params![
+                source_id,
+                revision_hash,
+                profile_site_kind,
+                profile_schema_version as i32,
+                normalized_json,
+                now,
+            ],
+        )?;
+        transaction.execute(
+            "INSERT INTO fina_site_profiles
+                (source_id, site_kind, profile_schema_version, profile_json, revision_hash,
+                 enabled, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                source_id,
+                profile_site_kind,
+                profile_schema_version as i32,
+                normalized_json,
+                revision_hash,
+                enabled,
+                now,
+                now,
+            ],
+        )?;
+        transaction.commit()?;
+        self.fina_site_profile(source_id)?
+            .ok_or(StoreError::InvalidFinaSiteProfile)
+    }
+
     /// Persist a complete profile snapshot in the canonical store. Creates
     /// require no current row; updates must supply its current revision hash.
     /// Revision snapshots and the active profile row are committed atomically.
@@ -8802,7 +8905,10 @@ mod tests {
                 now,
             )
             .unwrap();
-        assert_eq!(store.fina_site_profile("profile-site").unwrap(), Some(first.clone()));
+        assert_eq!(
+            store.fina_site_profile("profile-site").unwrap(),
+            Some(first.clone())
+        );
 
         let second = store
             .save_fina_site_profile(
@@ -8826,7 +8932,10 @@ mod tests {
             Some(&first.revision_hash),
             now + chrono::Duration::seconds(2),
         );
-        assert!(matches!(stale, Err(StoreError::FinaSiteProfileRevisionConflict)));
+        assert!(matches!(
+            stale,
+            Err(StoreError::FinaSiteProfileRevisionConflict)
+        ));
 
         let revision_count: i64 = store
             .connection
@@ -8838,6 +8947,59 @@ mod tests {
             .unwrap();
         assert_eq!(revision_count, 2);
         assert_eq!(store.fina_site_profiles().unwrap(), vec![second]);
+    }
+
+    #[test]
+    fn canonical_source_site_creation_is_atomic_and_uses_one_identity() {
+        let temp = tempdir().unwrap();
+        let mut store = Store::open(temp.path().join("source-site.duckdb")).unwrap();
+        let now = "2026-12-02T02:00:00Z".parse().unwrap();
+        let profile = store
+            .create_fina_source_site(
+                "atomic-site",
+                SourceKind::Podcast,
+                "Atomic site",
+                Some("https://example.invalid/feed.xml"),
+                Some("user confirmed source access"),
+                "podcast",
+                1,
+                r#"{"id":"atomic-site","kind":"podcast","enabled":true}"#,
+                true,
+                now,
+            )
+            .unwrap();
+        let source_id = SourceId::new("atomic-site").unwrap();
+        let source = store
+            .source(&source_id)
+            .unwrap()
+            .expect("source identity must be created with the profile");
+        assert_eq!(source.display_name, "Atomic site");
+        assert_eq!(source.kind, SourceKind::Podcast);
+        assert_eq!(
+            store.fina_site_profile("atomic-site").unwrap(),
+            Some(profile)
+        );
+
+        let duplicate = store.create_fina_source_site(
+            "atomic-site",
+            SourceKind::Podcast,
+            "Changed name",
+            Some("https://example.invalid/other.xml"),
+            None,
+            "podcast",
+            1,
+            r#"{"id":"atomic-site","kind":"podcast","enabled":false}"#,
+            false,
+            now + chrono::Duration::seconds(1),
+        );
+        assert!(matches!(
+            duplicate,
+            Err(StoreError::FinaSiteProfileRevisionConflict)
+        ));
+        assert_eq!(
+            store.source(&source_id).unwrap().unwrap().display_name,
+            "Atomic site"
+        );
     }
 
     #[test]
