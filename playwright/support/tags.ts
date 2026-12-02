@@ -34,6 +34,7 @@ export const TAG = {
     narrativeDiscovery: '@journey-narrative-discovery',
     narrativeThemeMapping: '@journey-narrative-theme-mapping',
     narrativeEditorialReview: '@journey-narrative-editorial-review',
+    unifiedOverhaul: '@journey-unified-narrative-overhaul',
     videoProduction: '@journey-video-production',
     trading2ReadOnly: '@journey-trading2-read-only',
     rdReadOnly: '@journey-rd-read-only',

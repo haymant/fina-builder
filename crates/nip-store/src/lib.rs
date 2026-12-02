@@ -50,7 +50,8 @@ const MIGRATION_21: &str = include_str!("../migrations/0021_acquisition_bindings
 const MIGRATION_22: &str = include_str!("../migrations/0022_single_item_acquisition.sql");
 const MIGRATION_23: &str = include_str!("../migrations/0023_nip_phase5.sql");
 const MIGRATION_24: &str = include_str!("../migrations/0024_source_registry_overlay.sql");
-const LATEST_SCHEMA_VERSION: u32 = 24;
+const MIGRATION_25: &str = include_str!("../migrations/0025_fina_unified_runtime.sql");
+const LATEST_SCHEMA_VERSION: u32 = 25;
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -7167,6 +7168,10 @@ fn apply_migrations_through(
         apply_migration(connection, 24, "source_registry_overlay", MIGRATION_24)?;
         applied_any = true;
     }
+    if current_version < 25 && target_version >= 25 {
+        apply_migration(connection, 25, "fina_unified_runtime", MIGRATION_25)?;
+        applied_any = true;
+    }
     if applied_any {
         // Migration 0009 rebuilds tables (DROP/RENAME). DuckDB cannot replay
         // those catalog records from a WAL left behind by a crashed process, so
@@ -8602,6 +8607,64 @@ mod tests {
     }
 
     #[test]
+    fn unified_runtime_migration_adds_empty_tables_without_changing_legacy_rows() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("unified-v25.duckdb");
+        let mut connection = Connection::open(&path).unwrap();
+        assert_eq!(apply_migrations_through(&mut connection, 24).unwrap(), 24);
+        connection
+            .execute(
+                "INSERT INTO nip_sources (source_id, source_type, display_name, locator, rights_status)
+                 VALUES ('legacy-source', 'podcast', 'Legacy source', 'https://example.invalid/feed', 'approved')",
+                [],
+            )
+            .unwrap();
+        assert_eq!(apply_migrations_through(&mut connection, 25).unwrap(), 25);
+        let legacy_count: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM nip_sources WHERE source_id = 'legacy-source'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let new_profile_count: i64 = connection
+            .query_row("SELECT COUNT(*) FROM fina_site_profiles", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let new_worker_count: i64 = connection
+            .query_row("SELECT COUNT(*) FROM fina_workers", [], |row| row.get(0))
+            .unwrap();
+        drop(connection);
+
+        // Upgrade from v24 preserved existing source data and did not import
+        // profiles or schedule workers implicitly.
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.schema_version(), 25);
+        for table in [
+            "fina_site_profiles",
+            "fina_site_profile_revisions",
+            "fina_workers",
+            "fina_worker_revisions",
+            "fina_worker_sources",
+            "fina_jobs",
+            "fina_job_items",
+            "fina_feature_definitions",
+            "fina_feature_values",
+            "fina_feature_sets",
+            "fina_feature_set_revisions",
+            "fina_feature_set_members",
+            "fina_research_experiments",
+            "fina_research_variants",
+        ] {
+            assert!(store.has_table(table).unwrap(), "missing {table}");
+        }
+        assert_eq!(legacy_count, 1);
+        assert_eq!(new_profile_count, 0);
+        assert_eq!(new_worker_count, 0);
+    }
+
+    #[test]
     fn upgrades_an_existing_version_one_database_without_losing_ledger_tables() {
         let temp = tempdir().unwrap();
         let path = temp.path().join("v1.duckdb");
@@ -8644,7 +8707,7 @@ mod tests {
                     "DROP TABLE nip_acquisition_transcripts;
                      DROP TABLE nip_acquisition_items;
                      DROP TABLE nip_acquisition_runs;
-                     DELETE FROM nip_schema_migrations WHERE version IN (22, 23, 24);
+                     DELETE FROM nip_schema_migrations WHERE version IN (22, 23, 24, 25);
                      DELETE FROM nip_feature_definitions WHERE feature_key LIKE 'nip.%';",
                 )
                 .unwrap();

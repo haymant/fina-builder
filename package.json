@@ -60,6 +60,7 @@
     "test:e2e:journey:trade-fixings": "playwright test --grep @journey-trade-fixing-capture",
     "test:e2e:journey:trading2": "playwright test --grep @journey-trading2-read-only",
     "test:e2e:journey:rd": "playwright test --grep @journey-rd-read-only",
+    "test:e2e:journey:unified": "PLAYWRIGHT_FINA_UNIFIED=on playwright test playwright/unified-narrative-overhaul.spec.ts",
     "test:e2e:journey:riskcube": "playwright test --grep @journey-riskcube-read-only",
     "test:e2e:journey:narrative": "PLAYWRIGHT_NIP=on playwright test --grep @journey-narrative-ingestion --grep-invert @demo",
     "test:e2e:journey:narrative-setup": "playwright test playwright/narrative-intelligence-setup.spec.ts",
