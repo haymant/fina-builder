@@ -3413,6 +3413,28 @@ impl Store {
         }
     }
 
+    pub fn event_for_source_url(
+        &self,
+        source_id: &SourceId,
+        canonical_url: &str,
+    ) -> Result<Option<EventRecord>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT event_id, source_id, source_native_id, canonical_url, content_hash,
+                    content_text, published_at, source_updated_at, captured_at, ingested_at,
+                    revision_of, extraction_tier, review_status FROM nip_events
+             WHERE source_id = ? AND canonical_url = ?
+             ORDER BY ingested_at DESC LIMIT 1",
+        )?;
+        let mut rows = statement.query_map(
+            params![source_id.as_str(), canonical_url],
+            raw_event_from_row,
+        )?;
+        match rows.next() {
+            Some(row) => Ok(Some(row?.try_into()?)),
+            None => Ok(None),
+        }
+    }
+
     pub fn search_events(&self, query: &EventSearchQuery) -> Result<EventSearchPage, StoreError> {
         let limit = query.limit.clamp(1, 200) as usize;
         let query_limit = (limit + 1) as i64;
