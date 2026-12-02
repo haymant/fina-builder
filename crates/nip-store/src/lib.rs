@@ -52,7 +52,12 @@ const MIGRATION_23: &str = include_str!("../migrations/0023_nip_phase5.sql");
 const MIGRATION_24: &str = include_str!("../migrations/0024_source_registry_overlay.sql");
 const MIGRATION_25: &str = include_str!("../migrations/0025_fina_unified_runtime.sql");
 const MIGRATION_26: &str = include_str!("../migrations/0026_fina_source_archive.sql");
-const LATEST_SCHEMA_VERSION: u32 = 26;
+const MIGRATION_27: &str = include_str!("../migrations/0027_fina_worker_idempotency.sql");
+const MIGRATION_28: &str = include_str!("../migrations/0028_fina_job_state_history.sql");
+const LATEST_SCHEMA_VERSION: u32 = 28;
+
+mod fina_runtime;
+pub use fina_runtime::{FinaJob, FinaJobItem, FinaWorker, FinaWorkerDraft, FinaWorkerSource};
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -146,6 +151,24 @@ pub enum StoreError {
     FinaSiteProfileArchiveConfirmationRequired,
     #[error("unified site profile is already archived")]
     FinaSiteProfileAlreadyArchived,
+    #[error("unified worker definition is invalid")]
+    InvalidFinaWorker,
+    #[error("unified worker was not found")]
+    FinaWorkerNotFound,
+    #[error("unified worker revision conflict")]
+    FinaWorkerRevisionConflict,
+    #[error("unified worker is disabled or archived")]
+    FinaWorkerInactive,
+    #[error("worker idempotency key was reused with a different request")]
+    FinaWorkerIdempotencyConflict,
+    #[error("worker archival requires explicit confirmation")]
+    FinaWorkerArchiveConfirmationRequired,
+    #[error("unified job was not found")]
+    FinaJobNotFound,
+    #[error("unified job cannot be cancelled in its current state")]
+    FinaJobCannotCancel,
+    #[error("job idempotency key was reused with a different request")]
+    FinaJobIdempotencyConflict,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -7494,6 +7517,14 @@ fn apply_migrations_through(
         apply_migration(connection, 26, "fina_source_archive", MIGRATION_26)?;
         applied_any = true;
     }
+    if current_version < 27 && target_version >= 27 {
+        apply_migration(connection, 27, "fina_worker_idempotency", MIGRATION_27)?;
+        applied_any = true;
+    }
+    if current_version < 28 && target_version >= 28 {
+        apply_migration(connection, 28, "fina_job_state_history", MIGRATION_28)?;
+        applied_any = true;
+    }
     if applied_any {
         // Migration 0009 rebuilds tables (DROP/RENAME). DuckDB cannot replay
         // those catalog records from a WAL left behind by a crashed process, so
@@ -8900,6 +8931,82 @@ mod tests {
     }
 
     #[test]
+    fn schema_26_to_28_upgrade_preserves_existing_worker_and_job_records() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("v26-upgrade.duckdb");
+        let mut connection = Connection::open(&path).unwrap();
+        assert_eq!(apply_migrations_through(&mut connection, 26).unwrap(), 26);
+        connection
+            .execute(
+                "INSERT INTO fina_workers
+                    (worker_id, display_name, enabled, schedule_kind, schedule_json,
+                     worker_config_json, revision_hash)
+                 VALUES ('preserved-worker', 'Preserved worker', TRUE, 'manual',
+                         '{\"kind\":\"manual\",\"timezone\":\"UTC\"}',
+                         '{\"max_items_per_source\":7}', 'revision-v26')",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO fina_jobs
+                    (job_id, idempotency_key, job_kind, trigger_kind, state, worker_id,
+                     request_json, progress_json)
+                 VALUES ('preserved-job', 'preserved-idem', 'acquisition', 'manual',
+                         'queued', 'preserved-worker', '{\"kept\":true}', '{\"total\":1}')",
+                [],
+            )
+            .unwrap();
+
+        assert_eq!(apply_migrations(&mut connection).unwrap(), 28);
+        let worker: (String, String, String) = connection
+            .query_row(
+                "SELECT display_name, worker_config_json, revision_hash
+                 FROM fina_workers WHERE worker_id = 'preserved-worker'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            worker,
+            (
+                "Preserved worker".into(),
+                "{\"max_items_per_source\":7}".into(),
+                "revision-v26".into()
+            )
+        );
+        let job: (String, String, String, String) = connection
+            .query_row(
+                "SELECT state, request_json, progress_json, idempotency_key
+                 FROM fina_jobs WHERE job_id = 'preserved-job'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            job,
+            (
+                "queued".into(),
+                "{\"kept\":true}".into(),
+                "{\"total\":1}".into(),
+                "preserved-idem".into()
+            )
+        );
+        let mutation_rows: i64 = connection
+            .query_row("SELECT COUNT(*) FROM fina_worker_mutations", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(mutation_rows, 0);
+        let transition_rows: i64 = connection
+            .query_row("SELECT COUNT(*) FROM fina_job_state_history", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(transition_rows, 0);
+    }
+
+    #[test]
     fn fresh_database_runs_all_migrations_and_reopen_is_idempotent() {
         let temp = tempdir().unwrap();
         let path = temp.path().join("nip.duckdb");
@@ -8929,6 +9036,7 @@ mod tests {
             assert!(store.has_table("nip_claim_relations").unwrap());
             assert!(store.has_table("nip_feature_definitions").unwrap());
             assert!(store.has_table("nip_entity_feature_values").unwrap());
+            assert!(store.has_table("fina_job_state_history").unwrap());
         }
 
         let reopened = Store::open(&path).unwrap();
@@ -9171,14 +9279,16 @@ mod tests {
         // Upgrade from v24 preserved existing source data and did not import
         // profiles or schedule workers implicitly.
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version(), 26);
+        assert_eq!(store.schema_version(), LATEST_SCHEMA_VERSION);
         for table in [
             "fina_site_profiles",
             "fina_site_profile_revisions",
             "fina_workers",
             "fina_worker_revisions",
             "fina_worker_sources",
+            "fina_worker_mutations",
             "fina_jobs",
+            "fina_job_state_history",
             "fina_job_items",
             "fina_feature_definitions",
             "fina_feature_values",
@@ -9238,7 +9348,7 @@ mod tests {
                     "DROP TABLE nip_acquisition_transcripts;
                      DROP TABLE nip_acquisition_items;
                      DROP TABLE nip_acquisition_runs;
-                     DELETE FROM nip_schema_migrations WHERE version IN (22, 23, 24, 25, 26);
+                     DELETE FROM nip_schema_migrations WHERE version BETWEEN 22 AND 28;
                      DELETE FROM nip_feature_definitions WHERE feature_key LIKE 'nip.%';",
                 )
                 .unwrap();
