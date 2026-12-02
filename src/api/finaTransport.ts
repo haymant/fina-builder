@@ -23,13 +23,15 @@ const nativeTransport: FinaTransport = {
 }
 
 function httpTransport(): FinaTransport {
-  const clients = {
-    nip: createHttpMcpTransport((import.meta.env.VITE_NIP_MCP_URL as string | undefined) ?? '/nip'),
-    scraper: createHttpMcpTransport((import.meta.env.VITE_FINA_SCRAPER_MCP_URL as string | undefined) ?? '/fina-scraper'),
-  }
+  // The domain label remains a compatibility detail for existing feature
+  // modules. Both labels dispatch to the one product MCP/API host; there is
+  // no second NIP HTTP backend in the unified runtime.
+  const client = createHttpMcpTransport(
+    (import.meta.env.VITE_FINA_SCRAPER_MCP_URL as string | undefined) ?? '/fina-scraper',
+  )
   return {
-    async callTool<T>(domain: FinaDomain, name: string, args?: unknown) {
-      return clients[domain].callTool<T>(name, args)
+    async callTool<T>(_domain: FinaDomain, name: string, args?: unknown) {
+      return client.callTool<T>(name, args)
     },
   }
 }

@@ -6,15 +6,15 @@
  *   node scripts/fina-scraper-mcp-http.mjs
  *   npm run mcp:http:fina-scraper
  *
- * Listens on http://127.0.0.1:8798/mcp by default (port overridable via
+ * Listens on http://127.0.0.1:8794/mcp by default (port overridable via
  * `FINA_SCRAPER_HTTP_PORT`). The server speaks Streamable HTTP natively,
  * so — unlike the tac-engine bridge — this launcher only resolves the
  * binary and execs it; there is no stdio↔HTTP translation here.
  *
- * `NIP_LAKE_DIR` must come from the host environment (never a hardcoded
- * lake path). Exits 1 with an actionable message when the binary is
- * missing or `NIP_LAKE_DIR` is unset; dev launchers treat this launcher
- * as optional and keep going without the sidecar.
+ * `NIP_LAKE_DIR` remains the compatibility/input root and must come from the
+ * host environment (never a hardcoded lake path). Canonical product records
+ * are opened from the unified DuckDB by fina-scraper. Exits 1 with an
+ * actionable message when the binary is missing or `NIP_LAKE_DIR` is unset.
  */
 import { spawn } from "node:child_process";
 import { finaScraperBinMissingHelp, resolveFinaScraperBin } from "./lib/fina-scraper-bin.mjs";
@@ -47,7 +47,7 @@ if (!lakeDir || lakeDir.startsWith("${")) {
   );
 }
 
-const port = Number(process.env.FINA_SCRAPER_HTTP_PORT ?? 8798);
+const port = Number(process.env.FINA_SCRAPER_HTTP_PORT ?? 8794);
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
   fail(`FINA_SCRAPER_HTTP_PORT must be a valid port number, got: ${process.env.FINA_SCRAPER_HTTP_PORT}`);
 }

@@ -20,10 +20,10 @@ let stopping = false
 function usage() {
   console.log(`Usage: npm run dev:http [-- --cpu|--cuda] [--public]
 
-Builds riga-mcp and tac-engine, then starts the NIP HTTP service, other HTTP engines, the trade-repo MCP server,
-the qlib book/R&D bridges, the RiskCube bridge, the fina-scraper MCP server
-(Streamable HTTP on 127.0.0.1:8798, when its binary is built and NIP_LAKE_DIR
-is set), and Vite.
+Builds riga-mcp and tac-engine, then starts the unified fina-scraper host,
+other HTTP engines, the trade-repo MCP server, the qlib book/R&D bridges,
+the RiskCube bridge, and Vite. The product runtime is one fina-scraper
+process; nip-engine is not started by this launcher.
   --cpu      Build the portable CPU backend (default)
   --cuda     Build riga-mcp with its CUDA GPU feature; requires CUDA 13+ and an NVIDIA GPU
   --public   Bind Vite to 0.0.0.0 for a forwarded/public preview; backends stay on loopback
@@ -145,13 +145,12 @@ async function assertPortsFree() {
   for (const [label, port] of [
     ['Vite', 5173],
     ['riga-mcp', 8788],
-    ['NIP HTTP service', 8794],
+    ['unified fina-scraper host', Number(process.env.FINA_SCRAPER_HTTP_PORT ?? 8794)],
     ['tac-engine HTTP bridge', Number(process.env.TAC_MCP_HTTP_PORT ?? 8790)],
     ['trade-repo MCP', Number(process.env.TRADE_REPO_HTTP_PORT ?? 8792)],
     ['book MCP bridge', Number(process.env.BOOK_MCP_HTTP_PORT ?? 8795)],
     ['R&D MCP bridge', Number(process.env.RD_MCP_HTTP_PORT ?? 8796)],
     ['RiskCube MCP bridge', Number(process.env.RISKCUBE_MCP_HTTP_PORT ?? 8797)],
-    ['fina-scraper MCP', Number(process.env.FINA_SCRAPER_HTTP_PORT ?? 8798)],
   ]) {
     if (await portReachable(port)) {
       throw new Error(`${label} port ${port} is already in use. Stop the existing process or free the port before starting dev:http.`)
@@ -217,24 +216,23 @@ async function waitForPort(label, port, timeoutMs = 120_000) {
   throw new Error(`${label} did not start listening on port ${port} within ${timeoutMs / 1000} seconds.`)
 }
 
-async function waitForNipHealth(timeoutMs = 120_000) {
+async function waitForUnifiedHealth(timeoutMs = 120_000) {
   const deadline = Date.now() + timeoutMs
-  const healthUrl = 'http://127.0.0.1:8794/health'
+  const healthUrl = `http://127.0.0.1:${Number(process.env.FINA_SCRAPER_HTTP_PORT ?? 8794)}/api/v1/health`
   while (Date.now() < deadline) {
-    if (stopping) throw new Error('NIP HTTP service stopped before becoming healthy.')
+    if (stopping) throw new Error('unified fina-scraper host stopped before becoming healthy.')
     try {
       const response = await fetch(healthUrl, { signal: AbortSignal.timeout(2_000) })
       if (response.ok) {
         const body = await response.json()
-        const readiness = body?.readiness ?? body?.nip?.readiness
-        if (readiness === 'ready') return
+        if (body?.data?.runtime === 'fina-scraper' && body?.data?.store?.ready === true) return
       }
     } catch {
       // NIP may have bound its port while still opening the local store.
     }
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 300))
   }
-  throw new Error(`NIP HTTP service did not report ready at ${healthUrl} within ${timeoutMs / 1000} seconds.`)
+  throw new Error(`unified fina-scraper host did not report ready at ${healthUrl} within ${timeoutMs / 1000} seconds.`)
 }
 
 async function waitForOptionalPort(label, port, child, timeoutMs = 120_000) {
@@ -307,26 +305,20 @@ async function main() {
   startService('riga-mcp', rigaBinary, [
     '--transport', 'http', '--bind', '127.0.0.1:8788', '--allowed-host', 'localhost', '--allowed-host', '127.0.0.1',
   ])
-  // Vite proxies /nip and /nip-media to this MCP HTTP service. Without it the
-  // dashboard renders 502s and has no NIP source records to edit or bind.
-  startService('NIP HTTP service', 'cargo', [
-    'run', '-p', 'nip-engine', '--', '--transport', 'http', '--bind', '127.0.0.1:8794',
-  ])
   startService('tac-engine HTTP bridge', process.execPath, [resolve(root, 'scripts/tac-mcp-http.mjs')])
   startService('trade-repo MCP', process.execPath, [resolve(root, 'scripts/trade-repo-mcp-http.mjs'), '--seed'])
   const book = startService('book MCP bridge', process.execPath, [resolve(root, 'scripts/book-mcp-http.mjs')], { optional: true })
   const rd = startService('R&D MCP bridge', process.execPath, [resolve(root, 'scripts/rd-mcp-http.mjs')], { optional: true })
   const riskcube = startService('RiskCube MCP bridge', process.execPath, [resolve(root, 'scripts/riskcube-mcp-http.mjs')], { optional: true })
-  // Revamp F1: fina-scraper sidecar, Streamable HTTP on 127.0.0.1:8798.
-  // Optional, like the qlib bridges: the launcher exits 1 when the binary
-  // is missing or NIP_LAKE_DIR is unset, and dev:http keeps going without it.
-  const finaScraper = startService('fina-scraper MCP', process.execPath, [resolve(root, 'scripts/fina-scraper-mcp-http.mjs')], { optional: true })
+  // The unified product host owns the canonical DuckDB and MCP/API graph.
+  // This is required; there is no NIP sidecar or optional second scraper.
+  const finaScraper = startService('unified fina-scraper host', process.execPath, [resolve(root, 'scripts/fina-scraper-mcp-http.mjs')])
   const viteArgs = [resolve(root, 'node_modules/vite/bin/vite.js'), '--host', options.publicHost ? '0.0.0.0' : '127.0.0.1']
   startService('Vite', process.execPath, viteArgs)
 
   await Promise.all([
     waitForPort('riga-mcp', 8788),
-    waitForNipHealth(),
+    waitForUnifiedHealth(),
     waitForPort('tac-engine HTTP bridge', Number(process.env.TAC_MCP_HTTP_PORT ?? 8790)),
     waitForPort('trade-repo MCP', Number(process.env.TRADE_REPO_HTTP_PORT ?? 8792)),
     waitForPort('Vite', 5173),
@@ -336,13 +328,13 @@ async function main() {
     waitForOptionalPort('book MCP bridge', Number(process.env.BOOK_MCP_HTTP_PORT ?? 8795), book, qlibTimeout),
     waitForOptionalPort('R&D MCP bridge', Number(process.env.RD_MCP_HTTP_PORT ?? 8796), rd, qlibTimeout),
     waitForOptionalPort('RiskCube MCP bridge', Number(process.env.RISKCUBE_MCP_HTTP_PORT ?? 8797), riskcube),
-    waitForOptionalPort('fina-scraper MCP', Number(process.env.FINA_SCRAPER_HTTP_PORT ?? 8798), finaScraper),
+    waitForPort('unified fina-scraper host', Number(process.env.FINA_SCRAPER_HTTP_PORT ?? 8794)),
   ])
   if (stopping) return
   console.log(`\n[dev:http] Ready: http://127.0.0.1:5173/${options.publicHost ? ' (Vite bound to 0.0.0.0)' : ''}`)
-  console.log('[dev:http] Ready: NIP HTTP service at http://127.0.0.1:8794/mcp.')
+  console.log(`[dev:http] Ready: unified fina-scraper at http://127.0.0.1:${Number(process.env.FINA_SCRAPER_HTTP_PORT ?? 8794)}/mcp and /api/v1.`)
   console.log('[dev:http] Ready: trade-repo MCP at http://127.0.0.1:8792/mcp.')
-  console.log(`[dev:http] Optional bridges: book ${bookReady ? 'ready' : 'unavailable'}, R&D ${rdReady ? 'ready' : 'unavailable'}, RiskCube ${riskcubeReady ? 'ready' : 'unavailable'}, fina-scraper ${finaScraperReady ? 'ready' : 'unavailable'}.`)
+  console.log(`[dev:http] Optional bridges: book ${bookReady ? 'ready' : 'unavailable'}, R&D ${rdReady ? 'ready' : 'unavailable'}, RiskCube ${riskcubeReady ? 'ready' : 'unavailable'}.`)
   console.log('[dev:http] Press Ctrl+C to stop all services.')
 }
 

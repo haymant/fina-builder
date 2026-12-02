@@ -2,7 +2,7 @@
 
 > **Checkpoint:** 2026-12-02
 >
-> **Root repository:** `main` at `e196901` (`Add unified profile persistence checkpoint`), tracking `origin/main`.
+> **Root repository:** `main` at `e71d4de` (`Add canonical profile service MCP slice`), tracking `origin/main`.
 >
 > **Important status:** The unification is **not complete**. The latest root commits add the target schema/API draft, canonical site-profile persistence, a substantial unified UI/Playwright contract, and a fina-scraper storage checkpoint. They do not yet provide a running one-sidecar product. Do not claim that the merge, runtime cutover, UI cutover, or acceptance journey has passed until the non-skipped unified Playwright journey runs successfully against one fresh disposable store and one `fina-scraper` process.
 
@@ -59,14 +59,14 @@ The final desktop and `dev_http` paths must use only the unified `fina-scraper` 
 
 ### Root repository
 
-- `HEAD` and `origin/main`: `e196901` — `Add unified profile persistence checkpoint`.
+- `HEAD` and `origin/main`: `e71d4de` — `Add canonical profile service MCP slice` before this uncommitted transport slice.
 - Recent relevant root commits, newest first:
   - `e196901` — adds canonical `FinaSiteProfile` persistence, revision conflict tests, nested startup-error details, and tightens the unified Playwright transcript assertions.
   - `c2e0a93` — adds migration `0025_fina_unified_runtime.sql`, the draft unified API/MCP specification, and the unified Playwright journey.
   - `8b622b7`, `b41a35c` — revise the consolidation plan and define the one-runtime target.
   - `04777d4` — adds unified transport/desktop scaffolding, but it remains transitional.
 - Root working tree contains pre-existing submodule pointer changes that must be preserved:
-  - `modules/fina-scraper` is checked out at `0cb4b75`, while the committed root pointer at `e196901` is `db67649`.
+  - `modules/fina-scraper` is now deliberately reconciled to the committed root pointer `db67649` (`Persist unified site profiles in canonical store`), after the previous checkout mismatch at `0cb4b75` was reviewed. The submodule worktree is clean; do not move it again without reviewing the root pointer and submodule plan together.
   - `modules/riga` is checked out at `d874d45`, while the committed root pointer is `db6a464`.
   - These appear as submodule `M` status and show rewinds relative to the committed pointers. Do not reset either submodule or stage their pointer changes unless the user explicitly authorizes reconciling and committing them.
 - The latest root commit itself modified only the profile persistence/checkpoint files and the root submodule pointer recorded in that commit; it did not complete runtime cutover.
@@ -82,17 +82,17 @@ The final desktop and `dev_http` paths must use only the unified `fina-scraper` 
 
 ### Current runtime reality
 
-- `scripts/dev-http.mjs` still builds/starts `nip-engine` on port 8794 as a required service.
-- The fina-scraper HTTP MCP service on port 8798 is still optional and is launched through `scripts/fina-scraper-mcp-http.mjs` when its binary and `NIP_LAKE_DIR` are available.
+- `scripts/dev-http.mjs` now starts the reconciled `fina-scraper` executable as the required product host on port 8794. It waits for `/api/v1/health`, and does not start `nip-engine`.
+- The fina-scraper host now serves Streamable HTTP `/mcp` and canonical `/api/v1/health` plus the current site-profile routes from one process/store. `NIP_LAKE_DIR` remains a compatibility/input-root requirement; the canonical DuckDB is opened by fina-scraper.
 - `package.json` still exposes `npm run nip:http` and builds separate NIP and fina-scraper sidecars.
-- Tauri still starts/owns the NIP HTTP path. The UI still contains transitional NIP/scraper adapters and has not been fully routed through one generated/typed `finaApi`.
-- Therefore the single-sidecar, one-store, no-required-`nip-engine` acceptance criterion is not met.
+- Tauri still contains transitional NIP service state and compatibility commands. Web renderer MCP calls now share one fina-scraper HTTP client and Vite routes `/nip`, `/fina-scraper`, and `/api` to the same unified host, but the typed operation catalog and desktop `fina_api_request` bridge are not complete.
+- The single-sidecar launcher/health criterion is now exercised, but the full one-store acceptance criterion is not met because source aggregate, worker/job, event/transcript, narrative, feature-set, research APIs and their UI selectors are still incomplete.
 
 ### Current fina-scraper submodule reality
 
-The checked-out submodule `0cb4b75` is `feat: unify scraper storage under NIP lake` and includes a large storage/MCP/e2e update. Its current `AGENTS.md` still describes the scraper as a standalone Parquet-lake product whose boundaries include “must NOT write to fina-builder's DuckDB/TAC lake,” while the root unification plan targets the opposite final product boundary: NIP DuckDB is canonical and scraper files become compatibility inputs. This is an architecture conflict that must be resolved deliberately through the submodule's plan/change-control process; do not silently make one document diverge from the other.
+The checked-out submodule `db67649` is `Persist unified site profiles in canonical store` and contains the canonical DuckDB profile/API/MCP host foundation. Its current `AGENTS.md` still describes parts of the scraper as a standalone Parquet-lake product whose boundaries include “must NOT write to fina-builder's DuckDB/TAC lake,” while the root unification plan targets the opposite final product boundary: NIP DuckDB is canonical and scraper files become compatibility inputs. This is an architecture conflict that must be resolved deliberately through the submodule's plan/change-control process; do not silently make one document diverge from the other.
 
-The root committed pointer is not the same as the currently checked-out submodule commit. First determine whether the desired next step is to work from the checked-out `0cb4b75` line, restore the committed `db67649` line, or explicitly reconcile them. Do not assume a submodule hash from an old handoff is current.
+The checked-out submodule now matches the root committed pointer. Before any deep submodule architecture edit, re-read its plan/changelog/evidence rules and amend those documents first; do not move the pointer or alter unrelated `modules/riga` work.
 
 ## Remaining implementation blockers
 
