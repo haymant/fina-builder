@@ -2,7 +2,7 @@
 
 > **Checkpoint:** 2026-12-02
 >
-> **Root repository:** the worker/schedule/job implementation checkpoint is being committed on `main` from base `5cee526`; its exact commit hash will be pinned in an immediate handoff follow-up. The fina-scraper submodule checkpoint is `ad67a946e971140d370918107add3d5542725af0` on `work/unified-worker-schedule-job-api-2026-12-02`, pushed to `origin` and tracking that branch.
+> **Root repository:** worker/schedule/job implementation checkpoint `6def1bde28ff37a1fe4eacfe8047f0076950e7b9` is committed on `main` from base `5cee526`; this handoff follow-up pins that hash. The fina-scraper submodule checkpoint is `ad67a946e971140d370918107add3d5542725af0` on `work/unified-worker-schedule-job-api-2026-12-02`, pushed to `origin` and tracking that branch.
 >
 > **Important status:** The unification is **not complete**. The latest root commits provide a required unified fina-scraper HTTP/MCP host, canonical profile service plumbing, atomic source-plus-profile creation, and a substantial unified UI/Playwright contract. They do not yet provide the complete source/worker/event/narrative/R&D journey. Do not claim the acceptance journey has passed until the non-skipped unified Playwright journey runs successfully against one fresh disposable store and one `fina-scraper` process.
 
@@ -55,11 +55,11 @@ The final desktop and `dev_http` paths must use only the unified `fina-scraper` 
 - Do not expose or request secrets. Alpaca credentials, if ever required by a later explicitly authorized phase, remain environment/secure-vault inputs only.
 - The fina-scraper submodule currently has its own `AGENTS.md` and implementation plan. Amend its plan and changelog before scope/architecture changes; append exact verification to `modules/fina-scraper/tests/EVIDENCE.md`; keep `.agents/skills/` and `.claude/skills/` identical.
 
-## Exact repository state after the latest pull
+## Exact repository state at the worker/job checkpoint
 
 ### Root repository
 
-- The implementation work in this checkpoint started from root `main` at `5cee526`. The root worker/schedule/job implementation commit is the current root checkpoint and is pinned by exact hash in the immediate handoff follow-up; the exact submodule commit is `ad67a946e971140d370918107add3d5542725af0`.
+- The implementation work in this checkpoint started from root `main` at `5cee526`. The root worker/schedule/job implementation checkpoint is `6def1bde28ff37a1fe4eacfe8047f0076950e7b9`; this follow-up handoff commit records its exact hash. The exact submodule commit is `ad67a946e971140d370918107add3d5542725af0`.
 - Recent relevant root commits, newest first:
   - `792ff2c` — adds schema 26 canonical source/profile archive lifecycle, archive API/MCP handlers, verification evidence, and the archive handoff update; submodule archive checkpoint is `396f4e9`.
   - `48277f7` — atomically creates a NIP source, first profile revision, and current profile row; advances the fina-scraper submodule pointer to its matching creation checkpoint.
