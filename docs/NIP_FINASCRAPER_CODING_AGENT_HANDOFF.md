@@ -2,7 +2,7 @@
 
 > **Checkpoint:** 2026-12-02
 >
-> **Root repository:** `main` at local checkpoint `9f7f8a3` (`Checkpoint canonical source profile archive`), rebased on `origin/main` at `0bfeaa6` (`Unify fina-scraper host and web transport`).
+> **Root repository:** `main` at the canonical source/profile archive checkpoint (the latest commit containing this handoff; use `git log -1`), rebased on `origin/main` at `0bfeaa6` (`Unify fina-scraper host and web transport`).
 >
 > **Important status:** The unification is **not complete**. The latest root commits provide a required unified fina-scraper HTTP/MCP host, canonical profile service plumbing, atomic source-plus-profile creation, and a substantial unified UI/Playwright contract. They do not yet provide the complete source/worker/event/narrative/R&D journey. Do not claim the acceptance journey has passed until the non-skipped unified Playwright journey runs successfully against one fresh disposable store and one `fina-scraper` process.
 
@@ -59,9 +59,9 @@ The final desktop and `dev_http` paths must use only the unified `fina-scraper` 
 
 ### Root repository
 
-- `HEAD`: `9f7f8a3` — `Checkpoint canonical source profile archive`; `origin/main`: `0bfeaa6` — `Unify fina-scraper host and web transport`. The local checkpoint is intentionally ahead of origin and must be preserved.
+- The latest root archive checkpoint is the commit immediately preceding this handoff-only update; `origin/main` is `0bfeaa6` — `Unify fina-scraper host and web transport`. The local checkpoint is intentionally ahead of origin and must be preserved.
 - Recent relevant root commits, newest first:
-  - `9f7f8a3` — adds schema 26 canonical source/profile archive lifecycle, archive API/MCP handlers, verification evidence, and this handoff update; submodule archive checkpoint is `396f4e9`.
+  - `792ff2c` — adds schema 26 canonical source/profile archive lifecycle, archive API/MCP handlers, verification evidence, and the archive handoff update; submodule archive checkpoint is `396f4e9`.
   - `48277f7` — atomically creates a NIP source, first profile revision, and current profile row; advances the fina-scraper submodule pointer to its matching creation checkpoint.
   - `0bfeaa6` — makes `dev-http` start the required unified fina-scraper host on port 8794, removes normal nip-engine startup, and routes compatibility MCP paths to that host.
   - `e71d4de` — adds NIP-owned profile list/get/save service methods and strict profile MCP tools.
@@ -80,7 +80,7 @@ The final desktop and `dev_http` paths must use only the unified `fina-scraper` 
 - Focused root store coverage verifies profile revision history, atomic updates, and stale-update rejection on a disposable DuckDB. This is persistence foundation only; it is not the complete source/profile aggregate.
 - The current implementation checkpoint adds NIP-owned `NipService` profile list/get/save methods and strict MCP tools (`list_site_profiles`, `get_site_profile`, `save_site_profile`). The write path maps stale revisions, missing canonical sources, and invalid profiles to typed actionable errors and does not write scraper configuration or legacy lake files. `cargo check -p nip-engine`, the profile store test, and the full `nip-engine` library suite pass; this does not close the aggregate or unified-runtime blockers below.
 - The local `48277f7` checkpoint adds `Store::create_fina_source_site`, which transactionally creates the canonical NIP source, immutable first profile revision, and current profile row. Duplicate creation is rejected without changing the existing aggregate. The live `create_site_profile` path in the checked-out scraper checkpoint uses this operation; the former YAML create helper is compatibility-test-only. Focused disposable profile/create tests and the full `nip-store` library suite passed at that checkpoint; broader workspace and E2E results remain bounded by the limitations recorded in the submodule evidence.
-- Checkpoint `9f7f8a3` adds additive migration 26 (`archived_at`) and `Store::archive_fina_source_site`. Archive requires explicit confirmation and the current revision, disables the profile, marks the NIP source removed through the registry overlay, removes podcast subscription state, and retains identity, revisions, events, and transcripts. The canonical scraper exposes this as MCP `archive_canonical_site_profile` and HTTP `POST /api/v1/site-profiles/{source_id}/archive`; profile records include `archived_at`. The legacy YAML archive helper remains compatibility-only. Disposable archive coverage and the complete `nip-store` library suite pass (53 tests).
+- The archive checkpoint adds additive migration 26 (`archived_at`) and `Store::archive_fina_source_site`. Archive requires explicit confirmation and the current revision, disables the profile, marks the NIP source removed through the registry overlay, removes podcast subscription state, and retains identity, revisions, events, and transcripts. The canonical scraper exposes this as MCP `archive_canonical_site_profile` and HTTP `POST /api/v1/site-profiles/{source_id}/archive`; profile records include `archived_at`. The legacy YAML archive helper remains compatibility-only. Disposable archive coverage and the complete `nip-store` library suite pass (53 tests).
 - `playwright/unified-narrative-overhaul.spec.ts` describes the intended real dashboard journey: single profile CRUD, 40-profile bulk validation/commit, pagination and subset updates, worker CRUD/run, native transcript/provenance, eight narrative families, feature-set creation, simulation R&D baseline/ablation/A-B, manual rerun, and worker archive.
 - The unified Playwright journey is intentionally skipped unless `PLAYWRIGHT_FINA_UNIFIED=on`, and the current UI still does not implement all selectors. Discovery or compilation is not acceptance.
 
