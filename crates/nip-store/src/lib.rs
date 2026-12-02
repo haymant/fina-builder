@@ -54,10 +54,16 @@ const MIGRATION_25: &str = include_str!("../migrations/0025_fina_unified_runtime
 const MIGRATION_26: &str = include_str!("../migrations/0026_fina_source_archive.sql");
 const MIGRATION_27: &str = include_str!("../migrations/0027_fina_worker_idempotency.sql");
 const MIGRATION_28: &str = include_str!("../migrations/0028_fina_job_state_history.sql");
-const LATEST_SCHEMA_VERSION: u32 = 28;
-
+const MIGRATION_29: &str = include_str!("../migrations/0029_fina_worker_schedule_state.sql");
+const MIGRATION_30: &str = include_str!("../migrations/0030_narrative_build_results.sql");
+const LATEST_SCHEMA_VERSION: u32 = 30;
 mod fina_runtime;
+mod fina_runtime_ext;
 pub use fina_runtime::{FinaJob, FinaJobItem, FinaWorker, FinaWorkerDraft, FinaWorkerSource};
+pub use fina_runtime_ext::{
+    FinaFeatureSet, FinaFeatureSetDraft, FinaResearchExperiment, FinaResearchExperimentDraft,
+    FinaResearchVariant, FinaResearchVariantDraft, NarrativeBuild, NarrativeFamilyResult,
+};
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -169,6 +175,10 @@ pub enum StoreError {
     FinaJobCannotCancel,
     #[error("job idempotency key was reused with a different request")]
     FinaJobIdempotencyConflict,
+    #[error("unified job is not in a dispatchable state")]
+    FinaJobTransitionConflict,
+    #[error("unified job item transition is invalid")]
+    InvalidFinaJobItem,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -724,6 +734,26 @@ impl Store {
         rows.map(|row| row.map_err(StoreError::from)).collect()
     }
 
+    /// Record explicit operator approval for a canonical source. Profile
+    /// creation never grants rights implicitly.
+    pub fn approve_fina_source_rights(
+        &mut self,
+        source_id: &str,
+        rights_statement: &str,
+        confirmed: bool,
+        now: DateTime<Utc>,
+    ) -> Result<bool, StoreError> {
+        if !confirmed || rights_statement.trim().is_empty() || rights_statement.len() > 2000 {
+            return Err(StoreError::InvalidFinaSiteProfile);
+        }
+        let changed = self.connection.execute(
+            "UPDATE nip_sources SET rights_status = 'approved', rights_statement = ?, updated_at = ?
+             WHERE source_id = ? AND state = 'active'",
+            params![rights_statement.trim(), now, source_id],
+        )?;
+        Ok(changed == 1)
+    }
+
     pub fn fina_site_profile(
         &self,
         source_id: &str,
@@ -744,6 +774,7 @@ impl Store {
     /// source registry row and the first complete profile revision must never
     /// become visible independently, otherwise a profile can be listed without
     /// an acquisition identity (or vice versa).
+    #[allow(clippy::too_many_arguments)]
     pub fn create_fina_source_site(
         &mut self,
         source_id: &str,
@@ -843,9 +874,97 @@ impl Store {
             .ok_or(StoreError::InvalidFinaSiteProfile)
     }
 
+    /// Create a bounded set of canonical source/profile aggregates in one
+    /// transaction. `rights_statement` means the caller already collected an
+    /// explicit approval; `None` leaves the source unreviewed.
+    pub fn create_fina_source_sites_atomic(
+        &mut self,
+        rows: &[(
+            String,
+            SourceKind,
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+            u32,
+            String,
+            bool,
+        )],
+        now: DateTime<Utc>,
+    ) -> Result<Vec<FinaSiteProfile>, StoreError> {
+        if rows.is_empty() || rows.len() > 50 {
+            return Err(StoreError::InvalidFinaSiteProfile);
+        }
+        let transaction = self.connection.transaction()?;
+        let mut ids = HashSet::new();
+        for (
+            source_id,
+            source_kind,
+            display_name,
+            locator,
+            rights_statement,
+            site_kind,
+            schema,
+            profile_json,
+            enabled,
+        ) in rows
+        {
+            if source_id.trim().is_empty()
+                || display_name.trim().is_empty()
+                || *schema == 0
+                || !ids.insert(source_id.as_str())
+                || !matches!(
+                    site_kind.as_str(),
+                    "rss" | "html" | "podcast" | "api" | "bars"
+                )
+                || rights_statement
+                    .as_deref()
+                    .is_some_and(|s| s.trim().is_empty() || s.len() > 2000)
+            {
+                return Err(StoreError::InvalidFinaSiteProfile);
+            }
+            let source =
+                SourceId::new(source_id.clone()).map_err(|_| StoreError::InvalidFinaSiteProfile)?;
+            let value: Value = serde_json::from_str(profile_json)
+                .map_err(|_| StoreError::InvalidFinaSiteProfile)?;
+            if !value.is_object() {
+                return Err(StoreError::InvalidFinaSiteProfile);
+            }
+            let normalized = serde_json::to_string(&value)?;
+            let revision = format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&(
+                    source_id, site_kind, schema, enabled, &value
+                ))?)
+            );
+            let exists: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM nip_sources WHERE source_id = ?)",
+                params![source_id],
+                |r| r.get(0),
+            )?;
+            if exists {
+                return Err(StoreError::FinaSiteProfileRevisionConflict);
+            }
+            transaction.execute(
+                "INSERT INTO nip_sources (source_id, source_type, source_kind, display_name, locator, rights_status, rights_statement, topics_json, state, poll_interval_minutes, per_scan_limit, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, '[]', 'active', 360, 3, NULL, ?, ?)",
+                params![source.as_str(), source_kind.coarse_type(), source_kind.as_str(), display_name, locator, if rights_statement.is_some() { "approved" } else { "unreviewed" }, rights_statement.as_deref().unwrap_or("pending source rights review"), now, now],
+            )?;
+            transaction.execute("INSERT INTO fina_site_profile_revisions (source_id, revision_hash, site_kind, profile_schema_version, profile_json, created_at) VALUES (?, ?, ?, ?, ?, ?)", params![source_id, revision, site_kind, *schema as i32, normalized, now])?;
+            transaction.execute("INSERT INTO fina_site_profiles (source_id, site_kind, profile_schema_version, profile_json, revision_hash, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", params![source_id, site_kind, *schema as i32, normalized, revision, enabled, now, now])?;
+        }
+        transaction.commit()?;
+        rows.iter()
+            .map(|row| {
+                self.fina_site_profile(&row.0)?
+                    .ok_or(StoreError::InvalidFinaSiteProfile)
+            })
+            .collect()
+    }
+
     /// Persist a complete profile snapshot in the canonical store. Creates
     /// require no current row; updates must supply its current revision hash.
     /// Revision snapshots and the active profile row are committed atomically.
+    #[allow(clippy::too_many_arguments)]
     pub fn save_fina_site_profile(
         &mut self,
         source_id: &str,
@@ -1032,6 +1151,7 @@ impl Store {
             .map_err(StoreError::from)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn upsert_acquisition_binding(
         &mut self,
         worker_site_id: &str,
@@ -1703,7 +1823,9 @@ impl Store {
             return Err(StoreError::AcquisitionEventCollision);
         }
 
-        let existing_run: Option<(String, String, String, String, DateTime<Utc>, DateTime<Utc>)> =
+        type ExistingAcquisitionRunRow =
+            (String, String, String, String, DateTime<Utc>, DateTime<Utc>);
+        let existing_run: Option<ExistingAcquisitionRunRow> =
             transaction
                 .query_row(
                     "SELECT run_id, source_id, producer_name, producer_version, started_at, completed_at
@@ -2403,6 +2525,7 @@ impl Store {
             .map_err(StoreError::from)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn review_entity_mention(
         &mut self,
         mention_id: &str,
@@ -4168,6 +4291,20 @@ impl Store {
         value
             .map(|json| serde_json::from_str(&json).map_err(StoreError::SnapshotJson))
             .transpose()
+    }
+
+    pub fn acquisition_title_for_event(
+        &self,
+        event_id: &str,
+    ) -> Result<Option<String>, StoreError> {
+        self.connection
+            .query_row(
+                "SELECT title FROM nip_acquisition_items WHERE event_id = ?",
+                params![event_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StoreError::from)
     }
 
     pub fn event(&self, event_id: &str) -> Result<Option<EventRecord>, StoreError> {
@@ -7525,6 +7662,14 @@ fn apply_migrations_through(
         apply_migration(connection, 28, "fina_job_state_history", MIGRATION_28)?;
         applied_any = true;
     }
+    if current_version < 29 && target_version >= 29 {
+        apply_migration(connection, 29, "fina_worker_schedule_state", MIGRATION_29)?;
+        applied_any = true;
+    }
+    if current_version < 30 && target_version >= 30 {
+        apply_migration(connection, 30, "narrative_build_results", MIGRATION_30)?;
+        applied_any = true;
+    }
     if applied_any {
         // Migration 0009 rebuilds tables (DROP/RENAME). DuckDB cannot replay
         // those catalog records from a WAL left behind by a crashed process, so
@@ -8024,8 +8169,8 @@ fn persist_item_derivation(
                     claim.horizon,
                     claim.magnitude_millis,
                     claim.attribution,
-                    claim.valid_from.clone().unwrap_or_else(|| item.valid_from.clone()),
-                    claim.valid_to.clone().or_else(|| item.valid_to.clone()),
+                    claim.valid_from.unwrap_or(item.valid_from),
+                    claim.valid_to.or(item.valid_to),
                     acquisition_availability_as_str(item.availability),
                     known_at,
                     output_hash,
@@ -8931,7 +9076,8 @@ mod tests {
     }
 
     #[test]
-    fn schema_26_to_28_upgrade_preserves_existing_worker_and_job_records() {
+    fn schema_26_to_30_upgrade_preserves_existing_worker_and_job_records_without_schedule_backfill()
+    {
         let temp = tempdir().unwrap();
         let path = temp.path().join("v26-upgrade.duckdb");
         let mut connection = Connection::open(&path).unwrap();
@@ -8958,7 +9104,7 @@ mod tests {
             )
             .unwrap();
 
-        assert_eq!(apply_migrations(&mut connection).unwrap(), 28);
+        assert_eq!(apply_migrations(&mut connection).unwrap(), 30);
         let worker: (String, String, String) = connection
             .query_row(
                 "SELECT display_name, worker_config_json, revision_hash
@@ -9004,6 +9150,14 @@ mod tests {
             })
             .unwrap();
         assert_eq!(transition_rows, 0);
+        let schedule_state_rows: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM fina_worker_schedule_state",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(schedule_state_rows, 0);
     }
 
     #[test]
@@ -9187,6 +9341,77 @@ mod tests {
     }
 
     #[test]
+    fn canonical_bulk_source_creation_rolls_back_and_approves_only_explicit_rows() {
+        let temp = tempdir().unwrap();
+        let mut store = Store::open(temp.path().join("bulk-source-site.duckdb")).unwrap();
+        let now = "2026-12-02T02:00:00Z".parse().unwrap();
+        let row = |id: &str, rights: Option<&str>| {
+            (
+                id.to_owned(),
+                SourceKind::Podcast,
+                id.to_owned(),
+                Some(format!("https://example.invalid/{id}.xml")),
+                rights.map(str::to_owned),
+                "podcast".to_owned(),
+                1,
+                format!(r#"{{"id":"{id}","kind":"podcast"}}"#),
+                true,
+            )
+        };
+        store
+            .create_fina_source_site(
+                "preexisting",
+                SourceKind::Podcast,
+                "preexisting",
+                Some("https://example.invalid/existing.xml"),
+                None,
+                "podcast",
+                1,
+                r#"{"id":"preexisting","kind":"podcast"}"#,
+                true,
+                now,
+            )
+            .unwrap();
+        let failed = store.create_fina_source_sites_atomic(
+            &[
+                row("new-first", Some("explicit consent")),
+                row("preexisting", None),
+            ],
+            now,
+        );
+        assert!(matches!(
+            failed,
+            Err(StoreError::FinaSiteProfileRevisionConflict)
+        ));
+        assert!(store.fina_site_profile("new-first").unwrap().is_none());
+        store
+            .create_fina_source_sites_atomic(
+                &[
+                    row("approved", Some("explicit consent")),
+                    row("pending", None),
+                ],
+                now,
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .source(&SourceId::new("approved").unwrap())
+                .unwrap()
+                .unwrap()
+                .rights_status,
+            "approved"
+        );
+        assert_eq!(
+            store
+                .source(&SourceId::new("pending").unwrap())
+                .unwrap()
+                .unwrap()
+                .rights_status,
+            "unreviewed"
+        );
+    }
+
+    #[test]
     fn canonical_source_site_archive_is_confirmed_revisioned_and_retained() {
         let temp = tempdir().unwrap();
         let mut store = Store::open(temp.path().join("archive.duckdb")).unwrap();
@@ -9348,7 +9573,7 @@ mod tests {
                     "DROP TABLE nip_acquisition_transcripts;
                      DROP TABLE nip_acquisition_items;
                      DROP TABLE nip_acquisition_runs;
-                     DELETE FROM nip_schema_migrations WHERE version BETWEEN 22 AND 28;
+                     DELETE FROM nip_schema_migrations WHERE version BETWEEN 22 AND 30;
                      DELETE FROM nip_feature_definitions WHERE feature_key LIKE 'nip.%';",
                 )
                 .unwrap();
@@ -12451,6 +12676,13 @@ mod tests {
             Some("Episode notes\r\n\r\nA fixture summary.")
         );
         assert_eq!(event.content_hash, batch.items[0].content_hash);
+        assert_eq!(
+            store
+                .acquisition_title_for_event(&first.event_id)
+                .unwrap()
+                .as_deref(),
+            Some(batch.items[0].title.as_str())
+        );
         assert_eq!(
             event.times.captured_at.timestamp_micros(),
             now.timestamp_micros()

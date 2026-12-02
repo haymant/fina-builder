@@ -185,4 +185,31 @@ export const scraperApi = {
   /** S4: one transcript (structured record + Markdown). */
   getScraperTranscript: (thesisId: string) =>
     call<Record<string, unknown>>('get_transcript', { thesis_id: thesisId }),
+
+  listNarrativeEvents: () =>
+    call<{ events: Array<{ event_id: string; title?: string | null; source_id: string }> }>('list_narrative_events', {}),
+  buildNarrativeFeatures: (args: { buildId: string; eventIds: string[]; featureFamilies: string[]; idempotencyKey: string }) =>
+    call<{ build_id: string; state: string; results: Array<Record<string, unknown>> }>('build_narrative_features', {
+      build_id: args.buildId,
+      event_ids: args.eventIds,
+      feature_families: args.featureFamilies,
+      idempotency_key: args.idempotencyKey,
+    }),
+  latestNarrativeFeatures: () =>
+    call<{ build_id: string; state: string; results: Array<{ family: string; state: string; event_ids?: string[]; provenance?: unknown; values?: unknown }> } | null>('latest_narrative_features', {}),
+  listNarrativeFeatureSets: () =>
+    call<Array<{ feature_set_id: string; display_name: string; description?: string | null; version: number; revision_hash: string; feature_keys: string[] }>>('list_narrative_feature_sets', {}),
+  saveNarrativeFeatureSet: (args: { featureSetId: string; displayName: string; description?: string; featureKeys: string[]; expectedRevision?: string }) =>
+    call<{ feature_set_id: string; display_name: string; description?: string | null; version: number; revision_hash: string; feature_keys: string[] }>('save_narrative_feature_set', {
+      feature_set_id: args.featureSetId, display_name: args.displayName, description: args.description,
+      feature_keys: args.featureKeys, expected_revision: args.expectedRevision,
+    }),
+  listFinaWorkers: () =>
+    call<Array<{ worker_id: string; display_name: string; revision_hash: string; enabled: boolean }>>('list_fina_workers', {}),
+  createResearchExperiment: (args: Record<string, unknown>) =>
+    call<Record<string, unknown>>('create_research_experiment', args),
+  runResearchSimulation: (experimentId: string) =>
+    call<Record<string, unknown>>('run_research_simulation', { experiment_id: experimentId }),
+  getResearchExperiment: (experimentId: string) =>
+    call<Record<string, unknown> | null>('get_research_experiment', { experiment_id: experimentId }),
 }

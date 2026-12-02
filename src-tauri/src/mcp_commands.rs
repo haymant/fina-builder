@@ -1008,6 +1008,19 @@ pub async fn fina_mcp_list_tools(
 
 /// Call one tool in the unified renderer-facing catalog. Compatibility clients
 /// may continue to use nip_mcp_call_tool until the API migration completes.
+pub fn split_unified_mcp_tool_name(name: &str) -> Result<(&str, &str), String> {
+    let (domain, tool_name) = name
+        .split_once("__")
+        .ok_or_else(|| "Unified tool name must use the nip__ or scraper__ namespace".to_owned())?;
+    if tool_name.is_empty() {
+        return Err("Unified MCP tool name must not have an empty tool component".to_owned());
+    }
+    match domain {
+        "nip" | "scraper" => Ok((domain, tool_name)),
+        _ => Err(format!("Unknown unified MCP namespace: {domain}")),
+    }
+}
+
 #[tauri::command]
 pub async fn fina_mcp_call_tool(
     app: AppHandle,
@@ -1017,9 +1030,7 @@ pub async fn fina_mcp_call_tool(
     arguments: Option<Value>,
 ) -> Result<crate::mcp::McpCallResult, String> {
     let arguments = arguments.unwrap_or_else(|| json!({}));
-    let (domain, tool_name) = name
-        .split_once("__")
-        .ok_or_else(|| "Unified tool name must use the nip__ or scraper__ namespace".to_owned())?;
+    let (domain, tool_name) = split_unified_mcp_tool_name(&name)?;
     let tool_name = tool_name.to_owned();
     match domain {
         "nip" => {
@@ -1048,7 +1059,7 @@ pub async fn fina_mcp_call_tool(
             .await
             .map_err(|e| format!("Scraper MCP worker failed: {e}"))?
         }
-        _ => Err(format!("Unknown unified MCP namespace: {domain}")),
+        _ => unreachable!("split_unified_mcp_tool_name validates the namespace"),
     }
 }
 
@@ -1081,6 +1092,23 @@ pub fn nip_service_url(state: State<'_, NipServiceState>) -> Result<String, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unified_mcp_ipc_dispatch_requires_known_namespace_and_keeps_nested_tool_name() {
+        assert_eq!(
+            split_unified_mcp_tool_name("nip__get_event").unwrap(),
+            ("nip", "get_event")
+        );
+        assert_eq!(
+            split_unified_mcp_tool_name("scraper__workers__list").unwrap(),
+            ("scraper", "workers__list")
+        );
+        assert!(split_unified_mcp_tool_name("get_event").is_err());
+        assert!(split_unified_mcp_tool_name("other__get_event")
+            .unwrap_err()
+            .contains("Unknown unified MCP namespace"));
+        assert!(split_unified_mcp_tool_name("scraper__").is_err());
+    }
 
     #[test]
     fn nip_environment_is_scoped_to_nip_paths_and_bridge_credentials() {

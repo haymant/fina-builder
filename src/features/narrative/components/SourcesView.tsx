@@ -8,6 +8,7 @@ import { narrativeRepository } from '../repository'
 import { AddSourceForm, EditSourceForm, KIND_LABELS, kindLabel } from './SourceRegistry'
 import { AcquisitionBindingsDiagnostics } from './AcquisitionBindingsDiagnostics'
 import { scraperApi } from '../scraperApi'
+import { UnifiedSourceCatalog } from './UnifiedSourceCatalog'
 
 const FAVOURITES_KEY = 'fina.nip.source-favourites.v1'
 
@@ -293,6 +294,9 @@ export function SourcesView({
 
   return (
     <div className="space-y-3" data-testid="sources-view">
+      <PanelCard title="Canonical source catalog" subtitle="Unified fina-scraper profiles and acquisition settings in the canonical DuckDB" collapsible={false} bodyClassName="narrative-card-body">
+        <UnifiedSourceCatalog />
+      </PanelCard>
       <PanelCard title="Sources" subtitle="One owner-aware view · source IDs stay namespaced · rights gate unchanged" collapsible={false} bodyClassName="narrative-card-body" actions={<Button size="sm" onClick={() => setAddOpen(true)} data-testid="add-source-open">Add source</Button>}>
         <p className="mb-2 text-[10px] text-muted" data-testid="narrative-storage-paths">NIP_LAKE_DIR: <code>{storage?.lake_dir ?? 'loading'}</code> · derived NIP_DATA_DIR: <code>{storage?.data_dir ?? 'loading'}</code> · DuckDB and scraper Parquet remain separate stores; rows are not auto-imported.</p>
         <p className="mb-2 text-[10px] text-muted" data-testid="source-prefill-entry-hint">To prefill a podcast source from YAML, choose <strong>Add source</strong>, keep Source kind as Podcast, then select an enabled profile under <strong>Start from worker profile</strong>. This copies its ID, name, feed URL, and poll interval; rights confirmation remains yours.</p>
