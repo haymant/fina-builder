@@ -1757,6 +1757,95 @@ impl Store {
         Ok(())
     }
 
+    pub fn update_podcast_transcription_job(
+        &mut self,
+        job_id: &str,
+        status: &str,
+        stage: &str,
+        chunk_index: u32,
+        chunk_total: Option<u32>,
+        progress_millis: u32,
+        transcript_preview: Option<String>,
+        safe_error_code: Option<String>,
+        safe_error_message: Option<String>,
+        now: DateTime<Utc>,
+    ) -> Result<PodcastTranscriptionJob, StoreError> {
+        if !matches!(
+            status,
+            "queued" | "running" | "completed" | "failed" | "cancelled"
+        ) || stage.trim().is_empty()
+            || progress_millis > 1000
+        {
+            return Err(StoreError::InvalidPodcastTranscriptionJob);
+        }
+        let transaction = self.connection.transaction()?;
+        let mut job = transaction
+            .query_row(
+                "SELECT job_id, source_id, source_native_id, canonical_url, status, stage,
+                        chunk_index, chunk_total, progress_millis, audio_path, audio_size_bytes,
+                        audio_duration_ms, transcript_preview, safe_error_code, safe_error_message,
+                        cancellation_requested, artifact_delete_requested, created_at, started_at,
+                        finished_at, updated_at FROM nip_podcast_transcription_jobs WHERE job_id = ?",
+                params![job_id],
+                raw_podcast_transcription_job,
+            )
+            .optional()?
+            .ok_or(StoreError::PodcastTranscriptionJobNotFound)?;
+        if job.cancellation_requested && status == "running" {
+            return Err(StoreError::PodcastTranscriptionJobCannotDelete);
+        }
+        if matches!(job.status.as_str(), "completed" | "failed" | "cancelled")
+            && status != job.status
+        {
+            return Err(StoreError::InvalidPodcastTranscriptionJob);
+        }
+        job.status = status.into();
+        job.stage = stage.into();
+        job.chunk_index = chunk_index;
+        job.chunk_total = chunk_total;
+        job.progress_millis = progress_millis;
+        job.transcript_preview = transcript_preview;
+        job.safe_error_code = safe_error_code;
+        job.safe_error_message = safe_error_message;
+        if status == "running" && job.started_at.is_none() {
+            job.started_at = Some(now);
+        }
+        if matches!(status, "completed" | "failed" | "cancelled") {
+            job.finished_at = Some(now);
+        }
+        job.updated_at = now;
+        transaction.execute(
+            "UPDATE nip_podcast_transcription_jobs SET status=?, stage=?, chunk_index=?, chunk_total=?, progress_millis=?, transcript_preview=?, safe_error_code=?, safe_error_message=?, started_at=?, finished_at=?, updated_at=? WHERE job_id=?",
+            params![
+                job.status, job.stage, job.chunk_index as i32, job.chunk_total.map(|v| v as i32),
+                job.progress_millis as i32, job.transcript_preview, job.safe_error_code,
+                job.safe_error_message, job.started_at, job.finished_at, job.updated_at, job_id
+            ],
+        )?;
+        insert_transcription_job_event(
+            &transaction,
+            &PodcastTranscriptionJobEvent {
+                event_id: format!(
+                    "{}-{}-{}",
+                    job_id,
+                    status,
+                    now.timestamp_nanos_opt().unwrap_or_default()
+                ),
+                job_id: job_id.into(),
+                status: job.status.clone(),
+                stage: job.stage.clone(),
+                chunk_index: job.chunk_index,
+                chunk_total: job.chunk_total,
+                progress_millis: job.progress_millis,
+                safe_error_code: job.safe_error_code.clone(),
+                safe_error_message: job.safe_error_message.clone(),
+                recorded_at: now,
+            },
+        )?;
+        transaction.commit()?;
+        Ok(job)
+    }
+
     pub fn podcast_transcription_job(
         &self,
         job_id: &str,
