@@ -26,11 +26,11 @@ function spawnChild(label, command, args) {
   return child
 }
 
-function spawnOptional(label, command, args) {
+function spawnOptional(label, command, args, env = process.env) {
   // Optional sidecar (revamp F1: fina-scraper): a missing binary or unset
   // NIP_LAKE_DIR must not kill `dev` — log it and keep going, exactly like
   // the optional bridges in dev-http.mjs. `doctor` reports the same gap.
-  const child = spawn(command, args, { cwd: root, stdio: 'inherit', env: process.env, windowsHide: true })
+  const child = spawn(command, args, { cwd: root, stdio: 'inherit', env, windowsHide: true })
   children.push({ label, child })
   child.once('error', (error) => {
     console.error(`[dev] ${label} unavailable: ${error.message}`)
@@ -161,7 +161,12 @@ async function main() {
   // exits 1 when the binary is missing or NIP_LAKE_DIR is unset, and `dev`
   // keeps going without it — `node scripts/fina.mjs doctor` reports the gap.
   const scraperPort = Number(process.env.FINA_SCRAPER_HTTP_PORT ?? 8798)
-  const scraper = spawnOptional('fina-scraper MCP', node, ['scripts/fina-scraper-mcp-http.mjs'])
+  const scraper = spawnOptional(
+    'fina-scraper MCP',
+    node,
+    ['scripts/fina-scraper-mcp-http.mjs'],
+    { ...process.env, FINA_SCRAPER_HTTP_PORT: String(scraperPort) },
+  )
   const scraperReady = await waitForOptionalPort('fina-scraper MCP', scraperPort, scraper)
   console.log(scraperReady
     ? `[dev] fina-scraper MCP ready at http://127.0.0.1:${scraperPort}/mcp`

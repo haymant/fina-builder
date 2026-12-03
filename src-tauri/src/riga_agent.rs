@@ -359,8 +359,8 @@ pub async fn riga_upload_attachment(
 
 /// Prepare the desktop workspace and start the in-process service.
 ///
-/// Returns the shared `IpcService` so the host can start the single NIP service
-/// and then register every engine (including NIP) in one connection pass.
+/// Returns the shared `IpcService` so the host can register every engine after
+/// attaching to the single externally managed fina-scraper service.
 pub fn install(app: &tauri::App) -> IpcService {
     // Prefer the repository the app was launched from, so the desktop browses
     // the same per-session worktrees the agent runs in.
@@ -421,20 +421,22 @@ pub async fn register_engines(handle: AppHandle, nip_url: Option<String>) {
         }
     }
     if let Some(url) = nip_url {
-        let request = riga_server::McpRegistryRequest {
-            name: "nip".to_string(),
-            transport: "http".to_string(),
-            command: None,
-            args: Vec::new(),
-            url: Some(format!("{url}/mcp")),
-            api_key: None,
-        };
-        match service.save_mcp_registry(request).await {
-            Ok(_) => eprintln!("RIGA: registered the nip MCP server at {url}/mcp"),
-            Err(error) => eprintln!("RIGA: could not register the nip MCP server: {error}"),
+        for name in ["fina-scraper", "nip"] {
+            let request = riga_server::McpRegistryRequest {
+                name: name.to_string(),
+                transport: "http".to_string(),
+                command: None,
+                args: Vec::new(),
+                url: Some(format!("{url}/mcp")),
+                api_key: None,
+            };
+            match service.save_mcp_registry(request).await {
+                Ok(_) => eprintln!("RIGA: registered {name} MCP server at {url}/mcp"),
+                Err(error) => eprintln!("RIGA: could not register the {name} MCP server: {error}"),
+            }
         }
     } else {
-        eprintln!("RIGA: NIP service unavailable; the chat will not expose its tools");
+        eprintln!("RIGA: fina-scraper service unavailable; the chat will not expose its tools");
     }
     // Connect once at startup so the first run's tools are ready immediately
     // instead of paying for the handshake mid-turn.

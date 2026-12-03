@@ -497,9 +497,9 @@ fn rpc_result(status: u16, body: &str) -> Result<Value, String> {
 /// The one fina-scraper process that owns the canonical DuckDB file for this app run.
 pub struct NipService {
     client: NipHttpClient,
-    child: Child,
+    child: Option<Child>,
     url: String,
-    pidfile: PathBuf,
+    pidfile: Option<PathBuf>,
 }
 
 impl NipService {
@@ -510,11 +510,15 @@ impl NipService {
 
 impl Drop for NipService {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        // Remove the record before the next run can mistake this pid for a
-        // stale engine, and after the kill so it cannot race a fresh spawn.
-        let _ = std::fs::remove_file(&self.pidfile);
+        if let Some(child) = self.child.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(pidfile) = &self.pidfile {
+            // Remove the record before the next run can mistake this pid for a
+            // stale engine, and after the kill so it cannot race a fresh spawn.
+            let _ = std::fs::remove_file(pidfile);
+        }
     }
 }
 
@@ -701,7 +705,58 @@ pub fn nip_media_file(app: AppHandle, relative_path: String) -> Result<String, S
     Ok(canonical.to_string_lossy().into_owned())
 }
 
+/// Connect to the fina-scraper HTTP service started by the desktop dev launcher.
+/// The launcher owns the process and the DuckDB lock; Tauri must never spawn a
+/// second writer for the same canonical lake.
+pub fn connect(_app: &AppHandle) -> Result<NipService, String> {
+    let base_url = std::env::var("FINA_SCRAPER_HTTP_URL")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| {
+            let port = std::env::var("FINA_SCRAPER_HTTP_PORT").unwrap_or_else(|_| "8798".into());
+            format!("http://127.0.0.1:{port}")
+        });
+    let base_url = base_url.trim_end_matches('/').to_owned();
+    wait_for_external_health(&base_url)?;
+    Ok(NipService {
+        client: NipHttpClient::new(format!("{base_url}/mcp")),
+        child: None,
+        url: base_url,
+        pidfile: None,
+    })
+}
+
+fn wait_for_external_health(base_url: &str) -> Result<(), String> {
+    let config = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build();
+    let agent: ureq::Agent = config.into();
+    let endpoint = format!("{base_url}/api/v1/health");
+    let deadline = std::time::Instant::now() + STARTUP_TIMEOUT;
+    let mut last_error = String::new();
+    while std::time::Instant::now() < deadline {
+        match agent.get(&endpoint).call() {
+            Ok(mut response) if response.status().as_u16() == 200 => {
+                let body = response.body_mut().read_to_string().unwrap_or_default();
+                if health_readiness(&body).as_deref() == Some("ready") {
+                    return Ok(());
+                }
+                last_error = "health endpoint did not report a ready fina-scraper store".into();
+            }
+            Ok(response) => {
+                last_error = format!("health endpoint returned HTTP {}", response.status())
+            }
+            Err(error) => last_error = error.to_string(),
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(format!(
+        "fina-scraper service unavailable at {base_url}: {last_error}. Start the desktop dev launcher so it owns the unified DuckDB."
+    ))
+}
+
 /// Start the single canonical fina-scraper Streamable HTTP MCP server for this app run.
+/// Retained for explicit non-desktop callers; normal desktop startup uses `connect`.
 pub fn start(app: &AppHandle, bridge: Option<&NipBridgeInfo>) -> Result<NipService, String> {
     let scraper_binary = crate::mcp_commands::resolve_fina_scraper_binary(app)?;
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
@@ -877,9 +932,9 @@ pub fn start(app: &AppHandle, bridge: Option<&NipBridgeInfo>) -> Result<NipServi
     let _ = std::fs::write(&pidfile, child.id().to_string());
     Ok(NipService {
         client: NipHttpClient::new(format!("{url}/mcp")),
-        child,
+        child: Some(child),
         url,
-        pidfile,
+        pidfile: Some(pidfile),
     })
 }
 

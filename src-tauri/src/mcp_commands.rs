@@ -959,44 +959,27 @@ pub async fn nip_mcp_call_tool(
 /// the underlying domain services and stores remain independently owned.
 #[tauri::command]
 pub async fn fina_mcp_list_tools(
-    app: AppHandle,
-    state: State<'_, McpState>,
+    _app: AppHandle,
+    _state: State<'_, McpState>,
     nip: State<'_, NipServiceState>,
 ) -> Result<Value, String> {
     let nip_state = nip.inner().clone();
-    let nip_tools = tauri::async_runtime::spawn_blocking(move || nip_state.list_tools())
+    let listing = tauri::async_runtime::spawn_blocking(move || nip_state.list_tools())
         .await
         .map_err(|e| format!("NIP MCP worker failed: {e}"))??;
-    let binary = resolve_fina_scraper_binary(&app)?;
-    let scraper_args = vec![
-        "mcp".to_string(),
-        "--transport".to_string(),
-        "stdio".to_string(),
-    ];
-    let runtime = state.runtime.clone();
-    let (_, scraper_version, scraper_tools) = tauri::async_runtime::spawn_blocking(move || {
-        runtime.list_tools_with_args("fina-scraper-unified", &binary, &scraper_args)
-    })
-    .await
-    .map_err(|e| format!("Scraper MCP worker failed: {e}"))??;
-    let mut tools = Vec::with_capacity(nip_tools.tools.len() + scraper_tools.len());
-    tools.extend(nip_tools.tools.into_iter().map(|mut tool| {
-        tool.name = format!("nip__{}", tool.name);
-        tool
-    }));
-    tools.extend(scraper_tools.into_iter().map(|mut tool| {
-        tool.name = format!("scraper__{}", tool.name);
-        tool
-    }));
+    let mut tools = listing
+        .tools
+        .into_iter()
+        .map(|mut tool| {
+            tool.name = format!("scraper__{}", tool.name);
+            tool
+        })
+        .collect::<Vec<_>>();
     tools.sort_by(|left, right| left.name.cmp(&right.name));
-    let duplicate = tools.windows(2).find(|pair| pair[0].name == pair[1].name);
-    if let Some(pair) = duplicate {
-        return Err(format!("Unified MCP tool name collision: {}", pair[0].name));
-    }
     Ok(json!({
         "server": "fina-scraper-host",
         "version": env!("CARGO_PKG_VERSION"),
-        "domains": { "nip": nip_tools.version, "scraper": scraper_version },
+        "domains": { "scraper": listing.version },
         "tools": tools,
     }))
 }
@@ -1018,8 +1001,8 @@ pub fn split_unified_mcp_tool_name(name: &str) -> Result<(&str, &str), String> {
 
 #[tauri::command]
 pub async fn fina_mcp_call_tool(
-    app: AppHandle,
-    state: State<'_, McpState>,
+    _app: AppHandle,
+    _state: State<'_, McpState>,
     nip: State<'_, NipServiceState>,
     name: String,
     arguments: Option<Value>,
@@ -1028,31 +1011,11 @@ pub async fn fina_mcp_call_tool(
     let (domain, tool_name) = split_unified_mcp_tool_name(&name)?;
     let tool_name = tool_name.to_owned();
     match domain {
-        "nip" => {
+        "nip" | "scraper" => {
             let state = nip.inner().clone();
             tauri::async_runtime::spawn_blocking(move || state.call_tool(&tool_name, arguments))
                 .await
                 .map_err(|e| format!("NIP MCP worker failed: {e}"))?
-        }
-        "scraper" => {
-            let binary = resolve_fina_scraper_binary(&app)?;
-            let runtime = state.runtime.clone();
-            let args = vec![
-                "mcp".to_string(),
-                "--transport".to_string(),
-                "stdio".to_string(),
-            ];
-            tauri::async_runtime::spawn_blocking(move || {
-                runtime.call_tool_with_args(
-                    "fina-scraper-unified",
-                    &binary,
-                    &args,
-                    &tool_name,
-                    arguments,
-                )
-            })
-            .await
-            .map_err(|e| format!("Scraper MCP worker failed: {e}"))?
         }
         _ => unreachable!("split_unified_mcp_tool_name validates the namespace"),
     }
