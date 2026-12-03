@@ -132,7 +132,6 @@ pub fn run() {
             mcp_commands::get_tac_engine_path,
             mcp_commands::get_tac_qlib_book_path,
             mcp_commands::get_tac_qlib_rd_path,
-            mcp_commands::get_nip_engine_path,
             mcp_commands::riga_mcp_list_tools,
             mcp_commands::riga_mcp_call_tool,
             mcp_commands::riga_mcp_list_resources,

@@ -420,7 +420,7 @@ impl NipHttpClient {
         let server = result
             .pointer("/serverInfo/name")
             .and_then(Value::as_str)
-            .unwrap_or("nip-engine")
+            .unwrap_or("fina-scraper")
             .to_string();
         let version = result
             .pointer("/serverInfo/version")
@@ -494,7 +494,7 @@ fn rpc_result(status: u16, body: &str) -> Result<Value, String> {
     Ok(value.get("result").cloned().unwrap_or(Value::Null))
 }
 
-/// The one process that owns the NIP DuckDB file for this app run.
+/// The one fina-scraper process that owns the canonical DuckDB file for this app run.
 pub struct NipService {
     client: NipHttpClient,
     child: Child,
@@ -523,7 +523,7 @@ fn pidfile_for(data_dir: &Path) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn process_is_engine(pid: i32) -> bool {
+fn process_is_managed_service(pid: i32) -> bool {
     let output = match Command::new("ps")
         .arg("-p")
         .arg(pid.to_string())
@@ -534,7 +534,8 @@ fn process_is_engine(pid: i32) -> bool {
         Ok(output) => output,
         Err(_) => return false,
     };
-    output.status.success() && String::from_utf8_lossy(&output.stdout).contains("nip-engine")
+    let command = String::from_utf8_lossy(&output.stdout);
+    output.status.success() && (command.contains("fina-scraper") || command.contains("nip-engine"))
 }
 
 /// DuckDB accepts a single writer. Killing the host (a dev restart or a crash)
@@ -555,7 +556,7 @@ fn reap_stale_engine(pidfile: &Path) {
     // Signal only a live process whose command line still names the engine: a
     // recycled pid must never be killed.
     let alive = || unsafe { libc::kill(pid, 0) } == 0;
-    if alive() && process_is_engine(pid) {
+    if alive() && process_is_managed_service(pid) {
         unsafe { libc::kill(pid, libc::SIGTERM) };
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while alive() && std::time::Instant::now() < deadline {
@@ -700,9 +701,8 @@ pub fn nip_media_file(app: AppHandle, relative_path: String) -> Result<String, S
     Ok(canonical.to_string_lossy().into_owned())
 }
 
-/// Start the single NIP Streamable HTTP MCP server for this app run.
+/// Start the single canonical fina-scraper Streamable HTTP MCP server for this app run.
 pub fn start(app: &AppHandle, bridge: Option<&NipBridgeInfo>) -> Result<NipService, String> {
-    let binary = crate::mcp_commands::get_nip_engine_path(app.clone())?;
     let scraper_binary = crate::mcp_commands::resolve_fina_scraper_binary(app)?;
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
         .map_err(|error| format!("could not reserve a NIP HTTP port: {error}"))?;
@@ -726,7 +726,7 @@ pub fn start(app: &AppHandle, bridge: Option<&NipBridgeInfo>) -> Result<NipServi
     // DuckDB lock; starting a second engine would only fail.
     reap_stale_engine(&pidfile);
     let mut env = vec![
-        ("FINA_SCRAPER_BIN".to_string(), scraper_binary),
+        ("FINA_SCRAPER_BIN".to_string(), scraper_binary.clone()),
         (
             "NIP_DATA_DIR".to_string(),
             data_dir.to_string_lossy().into_owned(),
@@ -834,10 +834,11 @@ pub fn start(app: &AppHandle, bridge: Option<&NipBridgeInfo>) -> Result<NipServi
     });
 
     let bind = format!("127.0.0.1:{port}");
-    let mut command = Command::new(&binary);
+    let mut command = Command::new(&scraper_binary);
     command
+        .arg("mcp")
         .arg("--transport")
-        .arg("http")
+        .arg("streamable-http")
         .arg("--bind")
         .arg(&bind)
         .envs(env.iter().map(|(key, value)| (key.clone(), value.clone())))
@@ -862,7 +863,7 @@ pub fn start(app: &AppHandle, bridge: Option<&NipBridgeInfo>) -> Result<NipServi
     }
     let mut child = command
         .spawn()
-        .map_err(|error| format!("could not start nip-engine ({binary}): {error}"))?;
+        .map_err(|error| format!("could not start fina-scraper ({scraper_binary}): {error}"))?;
 
     if let Err(error) = wait_until_ready(&mut child, port, Some((&engine_log, engine_log_offset))) {
         let _ = child.kill();
@@ -888,6 +889,12 @@ pub fn start(app: &AppHandle, bridge: Option<&NipBridgeInfo>) -> Result<NipServi
 /// startup timeout.
 fn health_readiness(body: &str) -> Option<String> {
     let value = serde_json::from_str::<Value>(body).ok()?;
+    if value.pointer("/data/runtime").and_then(Value::as_str) == Some("fina-scraper") {
+        return value
+            .pointer("/data/store/ready")
+            .and_then(Value::as_bool)
+            .map(|ready| if ready { "ready" } else { "not_ready" }.to_owned());
+    }
     value
         .get("readiness")
         .or_else(|| value.get("nip").and_then(|nip| nip.get("readiness")))
@@ -921,7 +928,7 @@ fn wait_until_ready(
         .timeout_global(Some(Duration::from_secs(2)))
         .build();
     let agent: ureq::Agent = config.into();
-    let health = format!("http://127.0.0.1:{port}/health");
+    let health = format!("http://127.0.0.1:{port}/api/v1/health");
     let deadline = std::time::Instant::now() + STARTUP_TIMEOUT;
     while std::time::Instant::now() < deadline {
         if let Some(status) = child

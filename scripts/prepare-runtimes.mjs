@@ -44,7 +44,6 @@ function main() {
   requireFile(resolve(root, 'modules/fina-scraper/Cargo.toml'), 'fina-scraper submodule')
   run('bash', ['scripts/build-engine-sidecar.sh', 'riga-flow', 'riga-mcp', 'RIGA_MCP_BIN'], 'Build riga-mcp')
   run('bash', ['scripts/build-engine-sidecar.sh', 'tac-engine', 'tac-engine', 'TAC_ENGINE_BIN'], 'Build tac-engine')
-  run('bash', ['scripts/build-nip-sidecar.sh'], 'Build nip-engine')
   run('bash', ['scripts/build-engine-sidecar.sh', 'fina-scraper', 'fina-scraper', 'FINA_SCRAPER_BIN'], 'Build fina-scraper')
 
   run('uv', ['sync', '--python', QLIB_PYTHON_VERSION, '--project', resolve(modulesDir, 'tac-qlib'), '--locked'], 'Synchronize shared TAC Python environment', {

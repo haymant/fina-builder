@@ -163,11 +163,6 @@ pub fn get_tac_qlib_rd_path(app: AppHandle) -> Result<String, String> {
     Err("tac-qlib R&D launcher not found. Run from a fina-builder checkout with scripts/tac-qlib-rd-mcp and uv installed, or set TAC_QLIB_RD_BIN.".into())
 }
 
-#[tauri::command]
-pub fn get_nip_engine_path(app: AppHandle) -> Result<String, String> {
-    resolve_engine_binary(Some(&app), "NIP_ENGINE_BIN", "..", "nip-engine")
-}
-
 /// Resolve fina-scraper for the NIP-owned acquisition initialization/worker
 /// boundary. This is not exposed as a product-facing renderer command.
 pub fn resolve_fina_scraper_binary(app: &AppHandle) -> Result<String, String> {
