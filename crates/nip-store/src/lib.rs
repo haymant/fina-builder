@@ -12,15 +12,15 @@ use nip_domain::{
     EditorialCandidate, EditorialReviewAudit, EmbeddingIndexManifest, EtfMapping, EventRecord,
     EventSearchPage, EventSearchQuery, ExtractionTier, LocalEventImport, NarrativeCluster,
     NarrativeClusterMember, NarrativeGraph, NarrativeSource, PodcastEpisode, PodcastEpisodeState,
-    PodcastSubscription, PodcastSubscriptionState, PodcastTranscript, ProviderConsent, SourceId,
-    SourceKind, SourceState, SourceUpdate, ThesisBasis, ThesisDirection, ThesisRecord,
-    ThesisStatus, TranscriptRecord, VideoAnalysisMode, VideoAsset, VideoAssetLineage,
-    VideoAssetUpstreamKind, VideoAudioCue, VideoEpisode, VideoEpisodeOrigin, VideoEpisodeStatus,
-    VideoEvidenceRef, VideoExportFile, VideoExportManifest, VideoExportManifestV1, VideoJob,
-    VideoNarrative, VideoProject, VideoProjectStatus, VideoQaFinding, VideoQaReport,
-    VideoQaSeverity, VideoQaStatus, VideoReviewStatus, VideoScene, VideoShot, VideoShotStatus,
-    VideoStoryboard, VideoTimeline, VideoVisualSource, VideoVisualSourceKind, VideoVisualSpec,
-    VideoWorkflow,
+    PodcastSubscription, PodcastSubscriptionState, PodcastTranscript, PodcastTranscriptionJob,
+    PodcastTranscriptionJobEvent, ProviderConsent, SourceId, SourceKind, SourceState, SourceUpdate,
+    ThesisBasis, ThesisDirection, ThesisRecord, ThesisStatus, TranscriptRecord, VideoAnalysisMode,
+    VideoAsset, VideoAssetLineage, VideoAssetUpstreamKind, VideoAudioCue, VideoEpisode,
+    VideoEpisodeOrigin, VideoEpisodeStatus, VideoEvidenceRef, VideoExportFile, VideoExportManifest,
+    VideoExportManifestV1, VideoJob, VideoNarrative, VideoProject, VideoProjectStatus,
+    VideoQaFinding, VideoQaReport, VideoQaSeverity, VideoQaStatus, VideoReviewStatus, VideoScene,
+    VideoShot, VideoShotStatus, VideoStoryboard, VideoTimeline, VideoVisualSource,
+    VideoVisualSourceKind, VideoVisualSpec, VideoWorkflow,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
@@ -56,7 +56,8 @@ const MIGRATION_27: &str = include_str!("../migrations/0027_fina_worker_idempote
 const MIGRATION_28: &str = include_str!("../migrations/0028_fina_job_state_history.sql");
 const MIGRATION_29: &str = include_str!("../migrations/0029_fina_worker_schedule_state.sql");
 const MIGRATION_30: &str = include_str!("../migrations/0030_narrative_build_results.sql");
-const LATEST_SCHEMA_VERSION: u32 = 30;
+const MIGRATION_31: &str = include_str!("../migrations/0031_podcast_transcription_jobs.sql");
+const LATEST_SCHEMA_VERSION: u32 = 31;
 mod fina_runtime;
 mod fina_runtime_ext;
 pub use fina_runtime::{FinaJob, FinaJobItem, FinaWorker, FinaWorkerDraft, FinaWorkerSource};
@@ -81,6 +82,12 @@ pub enum StoreError {
     MissingEpisodeIdentity,
     #[error("podcast transcript is invalid")]
     InvalidTranscript,
+    #[error("podcast transcription job was not found")]
+    PodcastTranscriptionJobNotFound,
+    #[error("podcast transcription job cannot be deleted in its current state")]
+    PodcastTranscriptionJobCannotDelete,
+    #[error("podcast transcription job is invalid")]
+    InvalidPodcastTranscriptionJob,
     #[error("local import requires explicit rights confirmation")]
     RightsConfirmationRequired,
     #[error("local event content is invalid")]
@@ -1677,6 +1684,204 @@ impl Store {
         Ok(changed == 1)
     }
 
+    pub fn create_podcast_transcription_job(
+        &mut self,
+        job: &PodcastTranscriptionJob,
+    ) -> Result<(), StoreError> {
+        if job.job_id.trim().is_empty()
+            || job.source_id.as_str().trim().is_empty()
+            || job.status != "queued"
+            || job.stage != "queued"
+            || job.progress_millis > 1000
+            || job.cancellation_requested
+        {
+            return Err(StoreError::InvalidPodcastTranscriptionJob);
+        }
+        let transaction = self.connection.transaction()?;
+        let episode_exists: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM nip_podcast_episodes WHERE source_id = ? AND ((? IS NOT NULL AND source_native_id = ?) OR (? IS NOT NULL AND canonical_url = ?)))",
+            params![job.source_id.as_str(), job.source_native_id, job.source_native_id, job.canonical_url, job.canonical_url],
+            |row| row.get(0),
+        )?;
+        if !episode_exists {
+            return Err(StoreError::InvalidPodcastTranscriptionJob);
+        }
+        transaction.execute(
+            "INSERT INTO nip_podcast_transcription_jobs
+             (job_id, source_id, source_native_id, canonical_url, status, stage,
+              chunk_index, chunk_total, progress_millis, audio_path, audio_size_bytes,
+              audio_duration_ms, transcript_preview, safe_error_code, safe_error_message,
+              cancellation_requested, artifact_delete_requested, created_at, started_at,
+              finished_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                job.job_id,
+                job.source_id.as_str(),
+                job.source_native_id,
+                job.canonical_url,
+                job.status,
+                job.stage,
+                job.chunk_index as i32,
+                job.chunk_total.map(|v| v as i32),
+                job.progress_millis as i32,
+                job.audio_path,
+                job.audio_size_bytes.map(|v| v as i64),
+                job.audio_duration_ms.map(|v| v as i64),
+                job.transcript_preview,
+                job.safe_error_code,
+                job.safe_error_message,
+                job.cancellation_requested,
+                job.artifact_delete_requested,
+                job.created_at,
+                job.started_at,
+                job.finished_at,
+                job.updated_at,
+            ],
+        )?;
+        insert_transcription_job_event(
+            &transaction,
+            &PodcastTranscriptionJobEvent {
+                event_id: format!("{}-created", job.job_id),
+                job_id: job.job_id.clone(),
+                status: job.status.clone(),
+                stage: job.stage.clone(),
+                chunk_index: job.chunk_index,
+                chunk_total: job.chunk_total,
+                progress_millis: job.progress_millis,
+                safe_error_code: job.safe_error_code.clone(),
+                safe_error_message: job.safe_error_message.clone(),
+                recorded_at: job.created_at,
+            },
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn podcast_transcription_job(
+        &self,
+        job_id: &str,
+    ) -> Result<Option<PodcastTranscriptionJob>, StoreError> {
+        self.connection
+            .query_row(
+                "SELECT job_id, source_id, source_native_id, canonical_url, status, stage,
+                        chunk_index, chunk_total, progress_millis, audio_path, audio_size_bytes,
+                        audio_duration_ms, transcript_preview, safe_error_code, safe_error_message,
+                        cancellation_requested, artifact_delete_requested, created_at, started_at,
+                        finished_at, updated_at FROM nip_podcast_transcription_jobs WHERE job_id = ?",
+                params![job_id],
+                raw_podcast_transcription_job,
+            )
+            .optional()
+            .map_err(StoreError::from)
+    }
+
+    pub fn podcast_transcription_jobs(
+        &self,
+        limit: u32,
+        source_id: Option<&SourceId>,
+    ) -> Result<Vec<PodcastTranscriptionJob>, StoreError> {
+        let limit = limit.clamp(1, 200) as i64;
+        let mut statement = self.connection.prepare(
+            "SELECT job_id, source_id, source_native_id, canonical_url, status, stage,
+                    chunk_index, chunk_total, progress_millis, audio_path, audio_size_bytes,
+                    audio_duration_ms, transcript_preview, safe_error_code, safe_error_message,
+                    cancellation_requested, artifact_delete_requested, created_at, started_at,
+                    finished_at, updated_at FROM nip_podcast_transcription_jobs
+             WHERE (? IS NULL OR source_id = ?) ORDER BY created_at DESC, job_id DESC LIMIT ?",
+        )?;
+        let rows = statement.query_map(
+            params![
+                source_id.map(SourceId::as_str),
+                source_id.map(SourceId::as_str),
+                limit
+            ],
+            raw_podcast_transcription_job,
+        )?;
+        rows.collect::<duckdb::Result<Vec<_>>>()
+            .map_err(StoreError::from)
+    }
+
+    pub fn cancel_podcast_transcription_job(
+        &mut self,
+        job_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<PodcastTranscriptionJob, StoreError> {
+        let transaction = self.connection.transaction()?;
+        let mut job: PodcastTranscriptionJob = transaction
+            .query_row(
+                "SELECT job_id, source_id, source_native_id, canonical_url, status, stage,
+                        chunk_index, chunk_total, progress_millis, audio_path, audio_size_bytes,
+                        audio_duration_ms, transcript_preview, safe_error_code, safe_error_message,
+                        cancellation_requested, artifact_delete_requested, created_at, started_at,
+                        finished_at, updated_at FROM nip_podcast_transcription_jobs WHERE job_id = ?",
+                params![job_id], raw_podcast_transcription_job,
+            )
+            .optional()?.ok_or(StoreError::PodcastTranscriptionJobNotFound)?;
+        if !matches!(job.status.as_str(), "queued" | "running") {
+            return Err(StoreError::PodcastTranscriptionJobCannotDelete);
+        }
+        job.status = "cancelled".into();
+        job.stage = "cancelled".into();
+        job.cancellation_requested = true;
+        job.finished_at = Some(now);
+        job.updated_at = now;
+        transaction.execute(
+            "UPDATE nip_podcast_transcription_jobs SET status=?, stage=?, cancellation_requested=TRUE, finished_at=?, updated_at=? WHERE job_id=?",
+            params![job.status, job.stage, now, now, job_id],
+        )?;
+        insert_transcription_job_event(
+            &transaction,
+            &PodcastTranscriptionJobEvent {
+                event_id: format!(
+                    "{}-cancelled-{}",
+                    job_id,
+                    now.timestamp_nanos_opt().unwrap_or_default()
+                ),
+                job_id: job_id.into(),
+                status: "cancelled".into(),
+                stage: "cancelled".into(),
+                chunk_index: job.chunk_index,
+                chunk_total: job.chunk_total,
+                progress_millis: job.progress_millis,
+                safe_error_code: Some("cancellation_requested".into()),
+                safe_error_message: Some("transcription cancellation requested".into()),
+                recorded_at: now,
+            },
+        )?;
+        transaction.commit()?;
+        Ok(job)
+    }
+
+    pub fn delete_podcast_transcription_job(
+        &mut self,
+        job_id: &str,
+        delete_artifacts: bool,
+    ) -> Result<bool, StoreError> {
+        let transaction = self.connection.transaction()?;
+        let status: String = transaction
+            .query_row(
+                "SELECT status FROM nip_podcast_transcription_jobs WHERE job_id = ?",
+                params![job_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(StoreError::PodcastTranscriptionJobNotFound)?;
+        if matches!(status.as_str(), "queued" | "running") {
+            return Err(StoreError::PodcastTranscriptionJobCannotDelete);
+        }
+        transaction.execute(
+            "DELETE FROM nip_podcast_transcription_job_events WHERE job_id = ?",
+            params![job_id],
+        )?;
+        let changed = transaction.execute(
+            "DELETE FROM nip_podcast_transcription_jobs WHERE job_id = ?",
+            params![job_id],
+        )?;
+        let _ = delete_artifacts;
+        transaction.commit()?;
+        Ok(changed == 1)
+    }
+
     /// Persist exactly one typed worker item after repeating the authorization
     /// and integrity checks at the canonical-store boundary. Evidence-backed
     /// claims and unresolved mentions are appended as one derivation; worker
@@ -1743,9 +1948,7 @@ impl Store {
             }
         }
 
-        let payload_bytes =
-            serde_json::to_vec(item).map_err(StoreError::AcquisitionPayloadSerialization)?;
-        let payload_hash = hex_digest(&payload_bytes);
+        let payload_hash = stable_acquisition_payload_hash(item)?;
         let ingestion_run_id = format!(
             "acq-{}",
             &hex_digest(format!("{}\0{}", worker_site_id, batch.run_id).as_bytes())[..32]
@@ -7690,6 +7893,7 @@ fn apply_migrations_through(
     }
     if current_version < 30 && target_version >= 30 {
         apply_migration(connection, 30, "narrative_build_results", MIGRATION_30)?;
+        apply_migration(connection, 31, "podcast_transcription_jobs", MIGRATION_31)?;
         applied_any = true;
     }
     if applied_any {
@@ -8412,6 +8616,46 @@ fn hex_digest(bytes: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// Fingerprint the source item and its derivations while excluding timestamps
+/// that describe this particular acquisition attempt. The persisted first
+/// observation remains unchanged on replay; content and derivation changes
+/// still conflict.
+fn stable_acquisition_payload_hash(item: &AcquisitionItem) -> Result<String, StoreError> {
+    let mut value =
+        serde_json::to_value(item).map_err(StoreError::AcquisitionPayloadSerialization)?;
+    let Some(object) = value.as_object_mut() else {
+        return Err(StoreError::InvalidAcquisitionPayload);
+    };
+    object.remove("ingested_at");
+    if item.availability == AcquisitionAvailability::Live {
+        object.remove("valid_from");
+    }
+    if let Some(transcript) = object.get_mut("transcript").and_then(Value::as_object_mut) {
+        transcript.remove("transcribed_at");
+    }
+
+    for key in ["claims", "entities"] {
+        if let Some(rows) = object.get_mut(key).and_then(Value::as_array_mut) {
+            for row in rows {
+                if let Some(extraction) = row.get_mut("extraction").and_then(Value::as_object_mut) {
+                    extraction.remove("extracted_at");
+                }
+            }
+        }
+    }
+    // This is a digest of claims/entities, so it changes when their volatile
+    // extraction timestamps change even after those timestamps are normalized.
+    // The claim/entity payloads themselves remain in the fingerprint above.
+    if let Some(manifest) = object
+        .get_mut("derivation_manifest")
+        .and_then(Value::as_object_mut)
+    {
+        manifest.remove("output_hash");
+    }
+
+    let bytes = serde_json::to_vec(&value).map_err(StoreError::AcquisitionPayloadSerialization)?;
+    Ok(hex_digest(&bytes))
+}
 /// Mirrors fina-scraper::dedup::normalize_body: CRLF to LF, trim each line,
 /// collapse repeated blank lines, and remove leading/trailing blank lines.
 fn normalized_text_sha256(text: &str) -> String {
@@ -8713,6 +8957,45 @@ struct RawSubscription {
     next_poll_at: Option<DateTime<Utc>>,
     last_error_code: Option<String>,
     consecutive_failures: i32,
+}
+
+fn raw_podcast_transcription_job(row: &duckdb::Row<'_>) -> duckdb::Result<PodcastTranscriptionJob> {
+    Ok(PodcastTranscriptionJob {
+        job_id: row.get(0)?,
+        source_id: SourceId::new(row.get::<_, String>(1)?)
+            .map_err(|_| duckdb::Error::InvalidParameterName("source_id".into()))?,
+        source_native_id: row.get(2)?,
+        canonical_url: row.get(3)?,
+        status: row.get(4)?,
+        stage: row.get(5)?,
+        chunk_index: row.get::<_, i32>(6)?.max(0) as u32,
+        chunk_total: row.get::<_, Option<i32>>(7)?.map(|v| v.max(0) as u32),
+        progress_millis: row.get::<_, i32>(8)?.clamp(0, 1000) as u32,
+        audio_path: row.get(9)?,
+        audio_size_bytes: row.get::<_, Option<i64>>(10)?.map(|v| v.max(0) as u64),
+        audio_duration_ms: row.get::<_, Option<i64>>(11)?.map(|v| v.max(0) as u64),
+        transcript_preview: row.get(12)?,
+        safe_error_code: row.get(13)?,
+        safe_error_message: row.get(14)?,
+        cancellation_requested: row.get(15)?,
+        artifact_delete_requested: row.get(16)?,
+        created_at: row.get(17)?,
+        started_at: row.get(18)?,
+        finished_at: row.get(19)?,
+        updated_at: row.get(20)?,
+    })
+}
+
+fn insert_transcription_job_event(
+    transaction: &Transaction<'_>,
+    event: &PodcastTranscriptionJobEvent,
+) -> duckdb::Result<usize> {
+    transaction.execute(
+        "INSERT INTO nip_podcast_transcription_job_events
+         (event_id, job_id, status, stage, chunk_index, chunk_total, progress_millis, safe_error_code, safe_error_message, recorded_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        params![event.event_id, event.job_id, event.status, event.stage, event.chunk_index as i32, event.chunk_total.map(|v| v as i32), event.progress_millis as i32, event.safe_error_code, event.safe_error_message, event.recorded_at],
+    )
 }
 
 fn raw_subscription_from_row(row: &duckdb::Row<'_>) -> duckdb::Result<RawSubscription> {
@@ -9098,6 +9381,95 @@ mod tests {
     }
 
     #[test]
+    fn podcast_transcription_jobs_have_canonical_lifecycle_and_safe_deletion() {
+        let temp = tempdir().unwrap();
+        let mut store = Store::open(temp.path().join("transcription.duckdb")).unwrap();
+        assert_eq!(store.schema_version(), 31);
+        assert!(store.has_table("nip_podcast_transcription_jobs").unwrap());
+        assert!(store
+            .has_table("nip_podcast_transcription_job_events")
+            .unwrap());
+
+        let source_id = SourceId::new("transcription-feed").unwrap();
+        let sub = subscription("transcription-feed");
+        store.add_approved_subscription(&sub).unwrap();
+        let ep = episode("transcription-feed", Some("episode-1"), None);
+        store
+            .record_discovered_episodes(std::slice::from_ref(&ep))
+            .unwrap();
+        let now = "2026-11-16T09:02:00Z".parse().unwrap();
+        let job = PodcastTranscriptionJob {
+            job_id: "transcription-job-1".into(),
+            source_id: source_id.clone(),
+            source_native_id: Some("episode-1".into()),
+            canonical_url: None,
+            status: "queued".into(),
+            stage: "queued".into(),
+            chunk_index: 0,
+            chunk_total: None,
+            progress_millis: 0,
+            audio_path: None,
+            audio_size_bytes: None,
+            audio_duration_ms: None,
+            transcript_preview: None,
+            safe_error_code: None,
+            safe_error_message: None,
+            cancellation_requested: false,
+            artifact_delete_requested: false,
+            created_at: now,
+            started_at: None,
+            finished_at: None,
+            updated_at: now,
+        };
+        store.create_podcast_transcription_job(&job).unwrap();
+        assert_eq!(
+            store
+                .podcast_transcription_jobs(10, Some(&source_id))
+                .unwrap()
+                .len(),
+            1
+        );
+        let event_count: i64 = store
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM nip_podcast_transcription_job_events",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(event_count, 1);
+        assert!(matches!(
+            store.create_podcast_transcription_job(&PodcastTranscriptionJob {
+                job_id: "missing-episode".into(),
+                source_native_id: Some("does-not-exist".into()),
+                ..job.clone()
+            }),
+            Err(StoreError::InvalidPodcastTranscriptionJob)
+        ));
+        assert!(matches!(
+            store.delete_podcast_transcription_job(&job.job_id, false),
+            Err(StoreError::PodcastTranscriptionJobCannotDelete)
+        ));
+        let cancelled = store
+            .cancel_podcast_transcription_job(&job.job_id, now)
+            .unwrap();
+        assert_eq!(cancelled.status, "cancelled");
+        assert!(store
+            .cancel_podcast_transcription_job(&job.job_id, now)
+            .is_err());
+        assert_eq!(
+            store
+                .delete_podcast_transcription_job(&job.job_id, false)
+                .unwrap(),
+            true
+        );
+        assert!(store
+            .podcast_transcription_job(&job.job_id)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
     fn schema_26_to_30_upgrade_preserves_existing_worker_and_job_records_without_schedule_backfill()
     {
         let temp = tempdir().unwrap();
@@ -9126,7 +9498,7 @@ mod tests {
             )
             .unwrap();
 
-        assert_eq!(apply_migrations(&mut connection).unwrap(), 30);
+        assert_eq!(apply_migrations(&mut connection).unwrap(), 31);
         let worker: (String, String, String) = connection
             .query_row(
                 "SELECT display_name, worker_config_json, revision_hash
@@ -12683,7 +13055,8 @@ mod tests {
     #[test]
     fn one_worker_item_becomes_a_canonical_event_and_separate_transcript() {
         let (_temp, mut store, now) = acquisition_fixture_store();
-        let batch = acquisition_fixture_batch(now, "Episode notes\r\n\r\nA fixture summary.");
+        let mut batch = acquisition_fixture_batch(now, "Episode notes\r\n\r\nA fixture summary.");
+        batch.items[0].valid_from = batch.items[0].ingested_at;
         let first = ingest_fixture(&mut store, &batch, now).unwrap();
         assert!(!first.replay);
         assert!(first.transcript_stored);
@@ -12727,10 +13100,19 @@ mod tests {
         assert_eq!(second.event_id, first.event_id);
         let mut later_worker_run = batch.clone();
         later_worker_run.run_id = "fixture-run-retry".into();
+        later_worker_run.started_at = now + chrono::Duration::seconds(7);
+        later_worker_run.completed_at = now + chrono::Duration::seconds(9);
+        later_worker_run.items[0].ingested_at = later_worker_run.completed_at;
+        later_worker_run.items[0].valid_from = later_worker_run.completed_at;
+        later_worker_run.items[0]
+            .transcript
+            .as_mut()
+            .unwrap()
+            .transcribed_at = later_worker_run.completed_at;
         let third = ingest_fixture(
             &mut store,
             &later_worker_run,
-            now + chrono::Duration::seconds(2),
+            now + chrono::Duration::seconds(10),
         )
         .unwrap();
         assert!(third.replay);
@@ -12750,6 +13132,7 @@ mod tests {
     fn worker_item_persists_claim_derivation_and_entity_mentions_atomically() {
         let (_temp, mut store, now) = acquisition_fixture_store();
         let mut batch = acquisition_fixture_batch(now, "Episode notes.\n\nA fixture summary.");
+        batch.items[0].valid_from = batch.items[0].ingested_at;
         let transcript_text = batch.items[0]
             .transcript
             .as_ref()
@@ -12847,8 +13230,29 @@ mod tests {
             .unwrap();
         assert_eq!(origin, "triplet_rendering");
 
-        let replay =
-            ingest_fixture(&mut store, &batch, now + chrono::Duration::seconds(1)).unwrap();
+        let mut replay_batch = batch.clone();
+        replay_batch.run_id = "fixture-run-derivation-retry".into();
+        replay_batch.started_at = now + chrono::Duration::seconds(5);
+        replay_batch.completed_at = now + chrono::Duration::seconds(7);
+        replay_batch.items[0].ingested_at = replay_batch.completed_at;
+        replay_batch.items[0].valid_from = replay_batch.completed_at;
+        replay_batch.items[0]
+            .transcript
+            .as_mut()
+            .unwrap()
+            .transcribed_at = replay_batch.completed_at;
+        for claim in &mut replay_batch.items[0].claims {
+            claim.extraction.extracted_at = replay_batch.completed_at;
+        }
+        for entity in &mut replay_batch.items[0].entities {
+            entity.extraction.extracted_at = replay_batch.completed_at;
+        }
+        let replay = ingest_fixture(
+            &mut store,
+            &replay_batch,
+            now + chrono::Duration::seconds(8),
+        )
+        .unwrap();
         assert!(replay.replay);
         assert_eq!(table_count(&store, "nip_derivation_runs"), 1);
         assert_eq!(table_count(&store, "nip_claim_annotations"), 1);

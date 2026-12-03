@@ -2052,6 +2052,45 @@ pub struct PodcastRefreshReport {
     pub next_poll_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PodcastTranscriptionJob {
+    pub job_id: String,
+    pub source_id: SourceId,
+    pub source_native_id: Option<String>,
+    pub canonical_url: Option<String>,
+    pub status: String,
+    pub stage: String,
+    pub chunk_index: u32,
+    pub chunk_total: Option<u32>,
+    pub progress_millis: u32,
+    pub audio_path: Option<String>,
+    pub audio_size_bytes: Option<u64>,
+    pub audio_duration_ms: Option<u64>,
+    pub transcript_preview: Option<String>,
+    pub safe_error_code: Option<String>,
+    pub safe_error_message: Option<String>,
+    pub cancellation_requested: bool,
+    pub artifact_delete_requested: bool,
+    pub created_at: DateTime<Utc>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PodcastTranscriptionJobEvent {
+    pub event_id: String,
+    pub job_id: String,
+    pub status: String,
+    pub stage: String,
+    pub chunk_index: u32,
+    pub chunk_total: Option<u32>,
+    pub progress_millis: u32,
+    pub safe_error_code: Option<String>,
+    pub safe_error_message: Option<String>,
+    pub recorded_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Readiness {
