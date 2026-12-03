@@ -14,6 +14,8 @@ const rigaPkg = new URL('./modules/riga/packages/assistant-ui/src', import.meta.
 // `tsconfig.app.json` `paths`. The `'@/'` prefix never collides with the
 // `@rigai/*` or `@tauri-apps/*` package aliases below.
 const rootSrc = new URL('./src', import.meta.url).pathname
+const finaScraperUpstream = process.env.VITE_FINA_SCRAPER_UPSTREAM
+  ?? `http://127.0.0.1:${process.env.FINA_SCRAPER_HTTP_PORT ?? '8794'}`
 
 // Vitest-only alias for the Tauri IPC mock. This MUST NOT apply to
 // `vite build` / `tauri build`: rewriting `@tauri-apps/api/core` unconditionally
@@ -81,10 +83,10 @@ export default defineConfig({
       '/trade-repo': { target: process.env.VITE_TRADE_REPO_UPSTREAM ?? 'http://127.0.0.1:8792', changeOrigin: true, rewrite: (path) => path.replace(/^\/trade-repo/, '') },
       // One product host: fina-scraper owns the canonical store and both
       // compatibility MCP paths resolve to that same loopback process.
-      '/nip': { target: process.env.VITE_FINA_SCRAPER_UPSTREAM ?? 'http://127.0.0.1:8794', changeOrigin: true, rewrite: (path) => path.replace(/^\/nip/, '') },
-      '/fina-scraper': { target: process.env.VITE_FINA_SCRAPER_UPSTREAM ?? 'http://127.0.0.1:8794', changeOrigin: true, rewrite: (path) => path.replace(/^\/fina-scraper/, '') },
-      '/api': { target: process.env.VITE_FINA_SCRAPER_UPSTREAM ?? 'http://127.0.0.1:8794', changeOrigin: true },
-      '/nip-media': { target: process.env.VITE_FINA_SCRAPER_UPSTREAM ?? 'http://127.0.0.1:8794', changeOrigin: true, rewrite: (path) => path.replace(/^\/nip-media/, '/media') },
+      '/nip': { target: finaScraperUpstream, changeOrigin: true, rewrite: (path) => path.replace(/^\/nip/, '') },
+      '/fina-scraper': { target: finaScraperUpstream, changeOrigin: true, rewrite: (path) => path.replace(/^\/fina-scraper/, '') },
+      '/api': { target: finaScraperUpstream, changeOrigin: true },
+      '/nip-media': { target: finaScraperUpstream, changeOrigin: true, rewrite: (path) => path.replace(/^\/nip-media/, '/media') },
       '/ws': { target: 'ws://127.0.0.1:8787', ws: true },
       '/health': { target: 'http://127.0.0.1:8787' },
       '/provider': { target: 'http://127.0.0.1:8787' },

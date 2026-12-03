@@ -161,6 +161,7 @@ async function main() {
   // exits 1 when the binary is missing or NIP_LAKE_DIR is unset, and `dev`
   // keeps going without it — `node scripts/fina.mjs doctor` reports the gap.
   const scraperPort = Number(process.env.FINA_SCRAPER_HTTP_PORT ?? 8798)
+  process.env.FINA_SCRAPER_HTTP_PORT = String(scraperPort)
   const scraper = spawnOptional(
     'fina-scraper MCP',
     node,
