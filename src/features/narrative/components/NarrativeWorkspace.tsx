@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react'
 import { Activity, AlertCircle, ArrowLeft, BarChart3, BookOpen, CheckCircle2, ChevronRight, Circle, Clapperboard, Clock3, Database, FileText, ListChecks, Network, RefreshCw, Search, ShieldCheck, Sparkles, WifiOff } from 'lucide-react'
+import { invoke } from '@tauri-apps/api/core'
 import { Button } from '../../../components/ui/button'
 import { PanelCard } from '../../shared/components/PanelCard'
 import { AsrReadiness, CachedMediaPanel, JobProgress, TranscriptionActivity } from './TranscriptionReview'
@@ -51,10 +52,37 @@ function confidenceLabel(millis: number): string {
 }
 
 function ErrorNotice({ message, onRetry }: { message: string; onRetry: () => void }) {
+  const permissionIssue = /operation not permitted|permission denied|access denied|could not be opened/i.test(message)
+  const lakePath = message.match(/at (\/[^:]+?)(?::\s|$)/)?.[1]
+  const macOS = typeof navigator !== 'undefined' && /Mac OS X|Macintosh/i.test(navigator.userAgent)
+  const openPrivacySettings = () => {
+    const url = 'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles'
+    void invoke('open_external', { url }).catch(() => window.open(url, '_blank', 'noopener,noreferrer'))
+  }
+  const copyLakeCommand = () => {
+    if (!lakePath || typeof navigator === 'undefined' || !navigator.clipboard) return
+    void navigator.clipboard.writeText(`NIP_LAKE_DIR=${lakePath}`)
+  }
   return (
     <div className="narrative-notice narrative-notice-error" role="alert">
       <AlertCircle size={16} />
-      <div className="min-w-0 flex-1"><strong>NIP service unavailable</strong><p>{message}</p></div>
+      <div className="min-w-0 flex-1">
+        <strong>NIP service unavailable</strong>
+        <p>{message}</p>
+        {permissionIssue && macOS ? <div className="mt-2 rounded border border-amber-300 bg-amber-50 p-2 text-[11px] text-amber-950" data-testid="nip-permission-guidance">
+          <strong> macOS permission is blocking the unified DuckDB.</strong>
+          <ol className="mt-1 list-decimal space-y-0.5 pl-4">
+            <li>Open <b>System Settings → Privacy &amp; Security → Full Disk Access</b>.</li>
+            <li>Enable access for Manus, Terminal/iTerm, or FinA Builder—the app launching this desktop process.</li>
+            <li>Quit and restart FinA Builder, then choose Retry.</li>
+          </ol>
+          {lakePath ? <p className="mt-1">Lake path: <code>{lakePath}</code></p> : null}
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" onClick={openPrivacySettings}>Open Privacy Settings</Button>
+            {lakePath ? <Button variant="outline" size="sm" onClick={copyLakeCommand}>Copy NIP_LAKE_DIR</Button> : null}
+          </div>
+        </div> : null}
+      </div>
       <Button variant="outline" size="sm" onClick={onRetry}><RefreshCw size={13} /> Retry</Button>
     </div>
   )
