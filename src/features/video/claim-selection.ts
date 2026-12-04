@@ -8,13 +8,15 @@ export interface VideoClaimOption {
 }
 
 export function exactClaimEvidenceForEvent(event: VideoSourceEvent, evidence: NipClaimEvidence[]): NipClaimEvidence[] {
-  const characters = Array.from(event.content_text ?? '')
+  const retainedTexts = [event.content_text, event.transcript_text]
+    .filter((text): text is string => typeof text === 'string')
+    .map((text) => Array.from(text))
   return evidence.filter((item) => {
     const { start_offset: start, end_offset: end, quote } = item
     if (item.event_id !== event.event_id) return false
     if (!Number.isInteger(start) || !Number.isInteger(end) || start === null || end === null) return false
-    if (start < 0 || end <= start || end > characters.length || !quote?.trim()) return false
-    return characters.slice(start, end).join('') === quote
+    if (start < 0 || end <= start || !quote?.trim()) return false
+    return retainedTexts.some((characters) => end <= characters.length && characters.slice(start, end).join('') === quote)
   })
 }
 

@@ -4662,37 +4662,43 @@ impl Store {
     }
 
     /// Validate all retained evidence spans for an exact canonical claim against
-    /// the source event's UTF-8 text. Event refs alone do not carry an exact span.
+    /// the source event or its retained acquisition transcript. Event refs alone do not carry an exact span.
     pub fn video_evidence_span_valid(&self, kind: &str, id: &str) -> Result<bool, StoreError> {
         if kind != "claim" {
             return Ok(false);
         }
         let mut statement = self.connection.prepare(
-            "SELECT e.content_text, ce.quote, ce.start_offset, ce.end_offset
+            "SELECT e.content_text, t.transcript_text, ce.quote, ce.start_offset, ce.end_offset
              FROM nip_claim_evidence ce
              JOIN nip_events e ON e.event_id = ce.event_id
+             LEFT JOIN nip_acquisition_transcripts t ON t.event_id = e.event_id
              WHERE ce.claim_id = ? ORDER BY ce.event_id",
         )?;
         let rows = statement.query_map(params![id], |row| {
             Ok((
                 row.get::<_, Option<String>>(0)?,
                 row.get::<_, Option<String>>(1)?,
-                row.get::<_, Option<i32>>(2)?,
+                row.get::<_, Option<String>>(2)?,
                 row.get::<_, Option<i32>>(3)?,
+                row.get::<_, Option<i32>>(4)?,
             ))
         })?;
         let mut found = false;
         for row in rows {
-            let (source, quote, start, end) = row?;
+            let (source, transcript, quote, start, end) = row?;
             found = true;
-            let (Some(source), Some(quote), Some(start), Some(end)) = (source, quote, start, end)
+            let (Some(quote), Some(start), Some(end)) = (quote, start, end)
             else {
                 return Ok(false);
             };
             let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) else {
                 return Ok(false);
             };
-            if !Self::unicode_character_span_matches(&source, &quote, start, end) {
+            if ![source.as_deref(), transcript.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|text| Self::unicode_character_span_matches(text, &quote, start, end))
+            {
                 return Ok(false);
             }
         }
@@ -7761,22 +7767,29 @@ fn validate_video_evidence(
         };
         let matches_retained_span = match evidence.evidence_kind.as_str() {
             "event" => {
-                let source: Option<String> = connection
+                let source: Option<(Option<String>, Option<String>)> = connection
                     .query_row(
-                        "SELECT content_text FROM nip_events WHERE event_id = ?",
+                        "SELECT e.content_text, t.transcript_text
+                         FROM nip_events e
+                         LEFT JOIN nip_acquisition_transcripts t ON t.event_id = e.event_id
+                         WHERE e.event_id = ?",
                         params![evidence.evidence_id],
-                        |row| row.get(0),
+                        |row| Ok((row.get(0)?, row.get(1)?)),
                     )
                     .optional()?;
-                source.is_some_and(|source| {
-                    Store::unicode_character_span_matches(&source, quote, start_usize, end_usize)
+                source.is_some_and(|(content, transcript)| {
+                    [content.as_deref(), transcript.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .any(|text| Store::unicode_character_span_matches(text, quote, start_usize, end_usize))
                 })
             }
             "claim" => {
                 let mut statement = connection.prepare(
-                    "SELECT e.content_text, ce.quote, ce.start_offset, ce.end_offset
+                    "SELECT e.content_text, t.transcript_text, ce.quote, ce.start_offset, ce.end_offset
                      FROM nip_claim_evidence ce
                      JOIN nip_events e ON e.event_id = ce.event_id
+                     LEFT JOIN nip_acquisition_transcripts t ON t.event_id = e.event_id
                      WHERE ce.claim_id = ? ORDER BY ce.event_id",
                 )?;
                 let rows = statement.query_map(params![evidence.evidence_id], |row| {
@@ -7785,25 +7798,24 @@ fn validate_video_evidence(
                         row.get::<_, Option<String>>(1)?,
                         row.get::<_, Option<i32>>(2)?,
                         row.get::<_, Option<i32>>(3)?,
+                        row.get::<_, Option<i32>>(4)?,
                     ))
                 })?;
                 let mut matched = false;
                 for row in rows {
-                    let (source, stored_quote, stored_start, stored_end) = row?;
-                    let (Some(source), Some(stored_quote), Some(stored_start), Some(stored_end)) =
-                        (source, stored_quote, stored_start, stored_end)
+                    let (source, transcript, stored_quote, stored_start, stored_end) = row?;
+                    let (Some(stored_quote), Some(stored_start), Some(stored_end)) =
+                        (stored_quote, stored_start, stored_end)
                     else {
                         continue;
                     };
                     if stored_quote == quote
                         && usize::try_from(stored_start).ok() == Some(start_usize)
                         && usize::try_from(stored_end).ok() == Some(end_usize)
-                        && Store::unicode_character_span_matches(
-                            &source,
-                            quote,
-                            start_usize,
-                            end_usize,
-                        )
+                        && [source.as_deref(), transcript.as_deref()]
+                            .into_iter()
+                            .flatten()
+                            .any(|text| Store::unicode_character_span_matches(text, quote, start_usize, end_usize))
                     {
                         matched = true;
                         break;

@@ -52,6 +52,26 @@ function fromTransport<T>(value: unknown): T {
   return toSnakeKeys(value) as T
 }
 
+function normalizeVideoSourceEvent(value: unknown): VideoSourceEvent {
+  const payload = fromTransport<Record<string, unknown>>(value)
+  const nestedEvent = payload.event
+  const event = (typeof nestedEvent === 'object' && nestedEvent !== null
+    ? nestedEvent
+    : payload) as unknown as VideoSourceEvent
+  const transcript = payload.transcript
+  const transcriptText = typeof transcript === 'object' && transcript !== null
+    ? (transcript as Record<string, unknown>).transcript_text
+    : null
+  if (!event || typeof event.event_id !== 'string' || !event.event_id.trim()) {
+    throw new Error('get_event returned no canonical event record')
+  }
+  return {
+    ...event,
+    content_text: typeof event.content_text === 'string' ? event.content_text : null,
+    transcript_text: typeof transcriptText === 'string' ? transcriptText : null,
+  }
+}
+
 function isDesktopRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 }
@@ -62,7 +82,7 @@ export const videoApi = {
   createProject: (project: VideoProject) => nip.callTool('create_video_project', { project }).then((value) => fromTransport<VideoProject>(value)),
   getProject: (projectId: string) => nip.callTool('get_video_project', { project_id: projectId }).then((value) => fromTransport<VideoProject>(value)),
   deleteProject: (projectId: string, confirmationName: string) => nip.callTool('delete_video_project', { project_id: projectId, confirmation_name: confirmationName }).then((value) => fromTransport<VideoProjectDeleteResult>(value)),
-  getEvent: (eventId: string) => nip.callTool('get_event', { event_id: eventId }).then((value) => fromTransport<VideoSourceEvent>(value)),
+  getEvent: (eventId: string) => nip.callTool('get_event', { event_id: eventId }).then(normalizeVideoSourceEvent),
   createEpisode: (episode: VideoEpisode) => nip.callTool('create_video_episode', { episode }).then((value) => fromTransport<VideoEpisode>(value)),
   getEpisode: (episodeId: string) => nip.callTool('get_video_episode', { episode_id: episodeId }).then((value) => fromTransport<VideoEpisode>(value)),
   listEpisodes: (projectId: string) => nip.callTool('list_video_episodes', { project_id: projectId }).then((value) => fromTransport<VideoEpisode[]>(value)),

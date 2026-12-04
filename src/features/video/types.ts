@@ -48,6 +48,8 @@ export interface VideoSourceEvent {
   canonical_url: string | null
   content_hash: string
   content_text: string | null
+  /** Optional independently retained transcript returned by Fina-Scraper. */
+  transcript_text?: string | null
 }
 
 export interface VideoEvidenceRef {

@@ -69,6 +69,15 @@ describe('CreateVideoEpisodeDialog', () => {
     expect(videoApiMock.createEpisode).not.toHaveBeenCalled()
   })
 
+  it('accepts a transcript-backed exact span when event content is absent', async () => {
+    videoApiMock.getEvent.mockResolvedValue({ ...event, content_text: null, transcript_text: 'Gold rose after the announcement.' })
+    render(<CreateVideoEpisodeDialog claim={claim} onClose={vi.fn()} />)
+
+    expect(await screen.findByText('1 exact matching span verified')).toBeTruthy()
+    expect(screen.getByText('Gold rose after the announcement.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Create video episode' })).toBeEnabled()
+  })
+
   it('reports the created episode ID when an evidence-link call fails', async () => {
     videoApiMock.listProjects.mockResolvedValue([])
     videoApiMock.linkEvidence.mockRejectedValueOnce(new Error('link store unavailable'))
