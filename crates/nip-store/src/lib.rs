@@ -9431,6 +9431,7 @@ mod tests {
         connection
             .execute_batch(
                 "CREATE TABLE nip_events (event_id VARCHAR, content_text VARCHAR);
+                 CREATE TABLE nip_acquisition_transcripts (event_id VARCHAR, transcript_text VARCHAR);
                  INSERT INTO nip_events VALUES ('event-1', 'Préface 🚀 — NVIDIA’s outlook includes an extra week.');",
             )
             .unwrap();
@@ -10134,7 +10135,7 @@ mod tests {
                     "DROP TABLE nip_acquisition_transcripts;
                      DROP TABLE nip_acquisition_items;
                      DROP TABLE nip_acquisition_runs;
-                     DELETE FROM nip_schema_migrations WHERE version BETWEEN 22 AND 30;
+                     DELETE FROM nip_schema_migrations WHERE version > 21;
                      DELETE FROM nip_feature_definitions WHERE feature_key LIKE 'nip.%';",
                 )
                 .unwrap();
