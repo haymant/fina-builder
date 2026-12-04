@@ -119,7 +119,7 @@ export function EntitiesView({ asOf, initialEntity }: { asOf: string | null; ini
               </tbody>
             </table>
           </div>
-        ) : <p className="mt-2 text-[11px] text-muted">No entity mentions in the last 24h at this as_of.</p>}
+        ) : <div className="narrative-empty" data-testid="entities-no-rows"><p>No fina-scraper entity rows in the last 24h at this as_of.</p><span>This view reads the fina-scraper lake, not the NIP claim ledger. Run the configured fina-scraper source profile for this source, then refresh; remote LLM consent is not required for the lake’s deterministic entity extraction.</span></div>}
       </PanelCard>
       {selected ? (
         <PanelCard title={`Entity — ${selected.entity_text ?? selected.entity}`} subtitle="Sentiment trend, top claims, co-entities, symbol features at the decision as_of" collapsible={false} bodyClassName="narrative-card-body" actions={<Button variant="ghost" size="sm" onClick={() => setSelectedId(null)}>Close</Button>}>

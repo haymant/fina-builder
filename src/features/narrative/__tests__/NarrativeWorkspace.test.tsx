@@ -296,10 +296,10 @@ describe('EpisodePanel', () => {
     expect(props.onTranscribe).toHaveBeenCalledWith(episode)
   })
 
-  it('does not offer a dead transcribe action when local ASR is not configured', () => {
+  it('shows a disabled transcribe control when local ASR is not configured', () => {
     renderPanel({ transcriptionAvailable: false })
     expect(screen.getByText(/Local ASR is unavailable/)).toBeTruthy()
-    expect(screen.queryByRole('button', { name: /Transcribe locally/ })).toBeNull()
+    expect(screen.getByRole('button', { name: /Transcribe locally/ })).toBeDisabled()
   })
 
   it('offers a publisher transcript even when local ASR is unavailable', () => {
@@ -310,7 +310,7 @@ describe('EpisodePanel', () => {
     expect(onTranscribe).toHaveBeenCalled()
   })
 
-  it('shows the exact ASR blockers instead of the button when the capability is stale', () => {
+  it('shows the exact ASR blockers and a disabled local transcription control when capability is stale', () => {
     const asrStatus = {
       ready: false, configured: true, comfyui_url: 'http://127.0.0.1:8190', workspace: '/repo/modules/comfy',
       workspace_present: true, render_script: '/repo/modules/comfy/scripts/render.py', render_script_present: true,
@@ -322,7 +322,7 @@ describe('EpisodePanel', () => {
     }
     renderPanel({ asrStatus, onPrepareWorkspace: vi.fn(), onRefreshAsr: vi.fn() })
     expect(screen.getByTestId('asr-blockers').textContent).toContain('ComfyUI is not reachable')
-    expect(screen.queryByRole('button', { name: /Transcribe locally/ })).toBeNull()
+    expect(screen.getByRole('button', { name: /Transcribe locally/ }).hasAttribute('disabled')).toBe(true)
   })
 
   it('shows the failing step and cached audio for a job attached to the episode', () => {
@@ -521,6 +521,19 @@ describe('claim extraction feedback', () => {
     await waitFor(() => expect(narrativeApiMock.providerStatus).toHaveBeenCalledTimes(2))
   })
 
+  it('calls the configured remote provider and reports a valid zero-claim response', async () => {
+    stubWorkspaceApi()
+    narrativeApiMock.providerStatus.mockResolvedValue(availableProvider)
+    narrativeApiMock.extractClaimsFromEvent.mockResolvedValueOnce([])
+    render(<NarrativeWorkspace />)
+    await waitFor(() => expect(screen.getByText('episode-1')).toBeTruthy())
+    fireEvent.click(screen.getByText('episode-1'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Extract claims' }))
+    await waitFor(() => expect(narrativeApiMock.extractClaimsFromEvent).toHaveBeenCalledWith(event.event_id))
+    expect((await screen.findAllByText(/The remote provider completed extraction but returned no evidence-grounded claims/)).length).toBeGreaterThan(0)
+    expect(screen.queryByText(/no provider call was made/i)).toBeNull()
+  })
+
   it('shows elapsed time while the provider run is in flight', async () => {
     stubWorkspaceApi()
     narrativeApiMock.providerStatus.mockResolvedValue(availableProvider)
@@ -530,8 +543,7 @@ describe('claim extraction feedback', () => {
     fireEvent.click(screen.getByText('episode-1'))
     fireEvent.click(await screen.findByRole('button', { name: 'Extract claims' }))
     const waiting = await screen.findByTestId('extraction-waiting')
-    expect(waiting.textContent).toContain('Waiting for the model')
-    expect(waiting.textContent).toContain('aborts after 10 minutes')
+    expect(waiting.textContent).toContain('host-selected claim provider')
   })
 
   it('shows a failed extraction inside the transcript dialog as an alert', () => {
@@ -553,7 +565,7 @@ describe('NarrativeWorkspace derived projections', () => {
     // past the 1000ms default findByRole budget — wait longer instead.
     fireEvent.click(await screen.findByRole('button', { name: 'Use in Notebook' }, { timeout: 5000 }))
     await waitFor(() => expect(onNipEpisodeSelection).toHaveBeenLastCalledWith({ ...episode, state: 'transcribed' }, event, { loading: false, error: null }), { timeout: 5000 })
-    expect(narrativeApiMock.findPodcastEpisodeEvent).toHaveBeenCalledWith({ sourceId: episode.source_id, sourceNativeId: episode.source_native_id, canonicalUrl: episode.canonical_url })
+    expect(narrativeApiMock.findPodcastEpisodeEvent).toHaveBeenCalledWith({ sourceId: episode.source_id, sourceNativeId: episode.source_native_id, canonicalUrl: undefined })
   }, 10000)
 
   it('rebuilds clusters and the graph after a background transcription commits', async () => {

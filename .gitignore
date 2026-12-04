@@ -81,3 +81,9 @@ modules/tac-qlib/.pytest_cache/
 # Generated qlib package artifacts (the shared runtime is modules/.venv)
 modules/tac-qlib/**/__pycache__/
 modules/tac-qlib/*.egg-info/
+
+
+_nip
+media/
+.npm-cache
+.cargo-cache

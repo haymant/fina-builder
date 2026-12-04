@@ -1,0 +1,5 @@
+lake_version: 1
+default_market: US
+default_feed: iex
+default_adjustment: raw
+timezone: UTC

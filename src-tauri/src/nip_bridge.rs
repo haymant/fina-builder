@@ -47,6 +47,9 @@ struct BridgeState {
 pub struct NipBridgeInfo {
     pub url: String,
     pub token: String,
+    /// Non-secret provider selection resolved by the host. Provider endpoints
+    /// and credentials remain inside the RIGA service and are never forwarded.
+    pub provider_env: Vec<(String, String)>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -83,6 +86,18 @@ struct ExtractionResponse {
 /// runtime; the token is returned so the caller can inject it only into the NIP
 /// child process.
 pub fn start(service: IpcService) -> Result<NipBridgeInfo, String> {
+    let provider_env = tauri::async_runtime::block_on({
+        let service = service.clone();
+        async move {
+            service
+                .provider()
+                .await
+                .ok()
+                .flatten()
+                .map(provider_selection_env)
+                .unwrap_or_default()
+        }
+    });
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
         .map_err(|error| format!("could not bind the NIP provider bridge: {error}"))?;
     listener
@@ -115,7 +130,38 @@ pub fn start(service: IpcService) -> Result<NipBridgeInfo, String> {
     Ok(NipBridgeInfo {
         url: format!("http://127.0.0.1:{}", address.port()),
         token,
+        provider_env,
     })
+}
+
+fn provider_selection_env(configured: ProviderConfigured) -> Vec<(String, String)> {
+    let kind = kind_name(configured.kind);
+    let mut env = vec![("FINA_CLAIM_PROVIDER".to_owned(), kind)];
+    if !configured.model.trim().is_empty() {
+        env.push(("FINA_CLAIM_MODEL".to_owned(), configured.model));
+    }
+    if let Some(provider_id) = configured
+        .provider_id
+        .filter(|value| !value.trim().is_empty())
+    {
+        env.push(("FINA_CLAIM_PROVIDER_ID".to_owned(), provider_id));
+    }
+    let reasoning = configured.reasoning_effort.trim();
+    if !reasoning.is_empty() {
+        env.push((
+            "FINA_CLAIM_REASONING_EFFORT".to_owned(),
+            reasoning.to_owned(),
+        ));
+    }
+    env.push((
+        "FINA_CLAIM_PROVIDER_API".to_owned(),
+        api_name(configured.api),
+    ));
+    env.push((
+        "FINA_CLAIM_PROVIDER_TYPE".to_owned(),
+        provider_type_name(configured.provider_type),
+    ));
+    env
 }
 
 async fn provider_status(State(state): State<BridgeState>, headers: HeaderMap) -> Response {
@@ -705,7 +751,7 @@ fn parse_claims_output(output: &str) -> Result<Vec<Value>, ()> {
         .and_then(|object| object.get("claims"))
         .and_then(Value::as_array)
         .ok_or(())?;
-    if claims.is_empty() || claims.len() > 10 {
+    if claims.len() > 10 {
         return Err(());
     }
     for claim in claims {
@@ -738,13 +784,13 @@ mod tests {
     }
 
     #[test]
-    fn claim_output_parser_accepts_fenced_json_and_rejects_empty_or_malformed_claims() {
+    fn claim_output_parser_accepts_empty_results_and_rejects_malformed_claims() {
         let claims = parse_claims_output(
             "```json\n{\"claims\":[{\"text\":\"Policy remains restrictive.\",\"quote\":\"policy remains restrictive\"}]}\n```",
         )
         .unwrap();
         assert_eq!(claims.len(), 1);
-        assert_eq!(parse_claims_output("{\"claims\":[]}"), Err(()));
+        assert_eq!(parse_claims_output("{\"claims\":[]}"), Ok(Vec::new()));
         assert_eq!(parse_claims_output("not json"), Err(()));
         assert_eq!(
             parse_claims_output("{\"claims\":[{\"text\":\"\"}]}"),

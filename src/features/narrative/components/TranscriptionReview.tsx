@@ -1,4 +1,5 @@
 import { AlertTriangle, CheckCircle2, Clock3, Download, FileText, Loader2, RefreshCw, Trash2, XCircle } from 'lucide-react'
+import { useState } from 'react'
 import { nipMediaUrl } from '../../../api/nipTransport'
 import { Button } from '../../../components/ui/button'
 import { jobIsActive } from '../jobs'
@@ -36,9 +37,10 @@ function jobStageLabel(job: NipTranscriptionJob): string {
 }
 
 /** One job's live stage, cached audio player and reviewable step log. */
-export function JobProgress({ job, mediaBase, onCancel, onOpenEvent }: { job: NipTranscriptionJob; mediaBase: string | null; onCancel?: (job: NipTranscriptionJob) => void; onOpenEvent?: (job: NipTranscriptionJob) => void }) {
+export function JobProgress({ job, mediaBase, onCancel, onOpenEvent, onRetryDownload }: { job: NipTranscriptionJob; mediaBase: string | null; onCancel?: (job: NipTranscriptionJob) => void; onOpenEvent?: (job: NipTranscriptionJob) => void; onRetryDownload?: (job: NipTranscriptionJob) => void }) {
   const active = jobIsActive(job)
   const failed = job.state === 'failed'
+  const [audioError, setAudioError] = useState(false)
   const audioName = job.audio_url_path ?? job.audio_path?.split(/[\\/]/).pop() ?? null
   const audioPath = audioName && !job.audio_url_path ? `${job.job_id}/${audioName}` : audioName
   const audioUrl = mediaBase && audioPath ? nipMediaUrl(mediaBase, audioPath) : null
@@ -58,9 +60,10 @@ export function JobProgress({ job, mediaBase, onCancel, onOpenEvent }: { job: Ni
       </p>
       {failed ? <p className="transcription-error" role="alert"><AlertTriangle size={12} /> <span><strong>{job.error_code ?? 'transcription_failed'}:</strong> {job.error_message ?? 'the local ASR step failed'}</span></p> : null}
       {job.warnings.length ? <ul className="transcription-warnings">{job.warnings.slice(-3).map((warning, index) => <li key={`${index}-${warning.slice(0, 24)}`}>{warning}</li>)}</ul> : null}
-      {audioUrl ? <audio className="media-player" controls preload="none" src={audioUrl} data-testid="cached-audio-player">Your browser cannot play this cached audio.</audio> : null}
+      {audioUrl ? <><audio className="media-player" controls preload="none" src={audioUrl} onError={() => setAudioError(true)} onLoadedData={() => setAudioError(false)} data-testid="cached-audio-player">Your browser cannot play this cached audio.</audio>{audioError && onRetryDownload ? <div className="mt-2 flex items-center gap-2" role="alert"><span className="text-[10px] text-amber-700">The retained audio could not be played. It may be incomplete or no longer readable.</span><Button size="sm" variant="outline" onClick={() => onRetryDownload(job)}><RefreshCw size={12} /> Download again</Button></div> : null}</> : null}
       <div className="transcription-job-actions">
-        {job.state === 'transcribed' && job.event_id && onOpenEvent ? <Button size="sm" variant="outline" onClick={() => onOpenEvent(job)}><FileText size={12} /> Open retained transcript</Button> : null}
+        {(job.state === 'transcribed' || failed) && onOpenEvent ? <Button size="sm" variant="outline" onClick={() => onOpenEvent(job)}><FileText size={12} /> Open retained transcript</Button> : null}
+        {failed && onRetryDownload ? <Button size="sm" variant="outline" onClick={() => onRetryDownload(job)}><RefreshCw size={12} /> Retry transcription</Button> : null}
         {active && onCancel ? <Button size="sm" variant="outline" onClick={() => onCancel(job)}>Cancel</Button> : null}
         {job.events.length ? <details className="transcription-steps"><summary>{job.events.length} step{job.events.length === 1 ? '' : 's'}</summary><ol>{[...job.events].slice(-12).map((event, index) => <li key={`${event.at}-${index}`} className={`step-${event.level}`}><time>{new Date(event.at).toLocaleTimeString()}</time> {event.detail}</li>)}</ol></details> : null}
       </div>
@@ -126,14 +129,14 @@ export function CachedMediaPanel({ artifacts, mediaBase, loading, message, onRef
 }
 
 /** Review list of recent transcription jobs with cached audio and transcript previews. */
-export function TranscriptionActivity({ jobs, mediaBase, onCancel, onOpenEvent }: { jobs: NipTranscriptionJob[]; mediaBase: string | null; onCancel: (job: NipTranscriptionJob) => void; onOpenEvent?: (job: NipTranscriptionJob) => void }) {
+export function TranscriptionActivity({ jobs, mediaBase, onCancel, onOpenEvent, onRetryDownload }: { jobs: NipTranscriptionJob[]; mediaBase: string | null; onCancel: (job: NipTranscriptionJob) => void; onOpenEvent?: (job: NipTranscriptionJob) => void; onRetryDownload?: (job: NipTranscriptionJob) => void }) {
   return <div className="transcription-activity">
     {jobs.length ? jobs.map((job) => <article className="evidence-card" key={job.job_id}>
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0"><strong className="block truncate text-xs text-main">{job.title ?? job.source_native_id ?? job.job_id}</strong><p className="mt-1 text-[10px] text-muted">{job.source_id} · started {new Date(job.started_at).toLocaleString()}</p></div>
         <span className="narrative-chip">{job.state.replaceAll('_', ' ')}</span>
       </div>
-      <JobProgress job={job} mediaBase={mediaBase} onCancel={onCancel} onOpenEvent={onOpenEvent} />
+      <JobProgress job={job} mediaBase={mediaBase} onCancel={onCancel} onOpenEvent={onOpenEvent} onRetryDownload={onRetryDownload} />
       {job.transcript_preview ? <blockquote className="transcription-preview">{job.transcript_preview}</blockquote> : null}
     </article>) : <p className="episode-empty">No transcription runs yet.</p>}
   </div>

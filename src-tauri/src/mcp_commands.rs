@@ -1073,6 +1073,7 @@ mod tests {
         let bridge = NipBridgeInfo {
             url: "http://127.0.0.1:49152".into(),
             token: "fixture-bridge-token".into(),
+            provider_env: Vec::new(),
         };
         let env = nip_engine_env_values(std::path::Path::new("/tmp/nip-lake"), &bridge);
         assert_eq!(

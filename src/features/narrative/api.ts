@@ -1,7 +1,7 @@
 import { nip } from '../../api/nipTransport'
 import { toSnakeKeys } from '../../api/keyCase'
-import type { NipAcquisitionJob, NipAcquisitionSourceBinding, NipAcquisitionSubmission } from './types'
-import type { NipAgentNarrativeGraphImport, NipAsrStatus, NipBacktestEvidence, NipCapabilities, NipClaim, NipComfyWorkspaceReport, NipEditorialCandidate, NipEditorialReviewAudit, NipEpisodeEventLookup, NipEmbeddingManifest, NipEpisodePage, NipEtfMapping, NipEvent, NipEventSearchPage, NipExtractionStatus, NipHealth, NipMediaArtifact, NipNarrativeCluster, NipNarrativeGraph, NipNarrativeSignalSnapshot, NipPodcastEpisode, NipPodcastSubscription, NipProviderConsent, NipProviderStatus, NipResourceStatus, NipSemanticResult, NipSource, NipSourceKind, NipSourceState, NipThesis, NipTranscript, NipTranscriptionJob } from './types'
+import type { NipAcquisitionJob, NipAcquisitionSourceBinding, NipAcquisitionSubmission, NipEvent } from './types'
+import type { NipAgentNarrativeGraphImport, NipAsrStatus, NipBacktestEvidence, NipCapabilities, NipClaim, NipComfyWorkspaceReport, NipEditorialCandidate, NipEditorialReviewAudit, NipEpisodeEventLookup, NipEmbeddingManifest, NipEpisodePage, NipEtfMapping, NipEventSearchPage, NipExtractionStatus, NipHealth, NipMediaArtifact, NipNarrativeCluster, NipNarrativeGraph, NipNarrativeSignalSnapshot, NipPodcastEpisode, NipPodcastSubscription, NipProviderConsent, NipProviderStatus, NipResourceStatus, NipSemanticResult, NipSource, NipSourceKind, NipSourceState, NipThesis, NipTranscript, NipTranscriptionJob } from './types'
 
 function fromTransport<T>(value: unknown): T {
   return toSnakeKeys(value) as T
@@ -149,7 +149,11 @@ export const narrativeApi = {
       source_id: args.sourceId,
       source_native_id: args.sourceNativeId,
       canonical_url: args.canonicalUrl,
-    }).then((value) => fromTransport<NipEpisodeEventLookup>(value)),
+    }).then((value) => {
+      const payload = fromTransport<unknown>(value)
+      if (payload && typeof payload === 'object' && 'event' in payload) return payload as NipEpisodeEventLookup
+      return { event: payload as NipEvent | null }
+    }),
   startPodcastTranscription: (args: { sourceId: string; sourceNativeId?: string | null; canonicalUrl?: string | null }) =>
     nip.callTool('start_podcast_transcription', {
       source_id: args.sourceId,

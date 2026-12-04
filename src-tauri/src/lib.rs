@@ -83,19 +83,26 @@ pub fn run() {
                 .runtime
                 .configure_env(engine_env);
             // The RIGA agent host: one IpcService powering the chat panel.
-            riga_agent::install(app);
-            // The dev launcher owns the single fina-scraper HTTP process and its
-            // DuckDB lock. Tauri only attaches to that service; it must not spawn
-            // a second sidecar or stdio child for the same lake.
+            let ipc = riga_agent::install(app);
+            // The Tauri host owns one unified fina-scraper process and its
+            // DuckDB lock. The provider bridge resolves the RIGA selection in
+            // the host and forwards only non-secret metadata to that process.
+            let bridge = match nip_bridge::start(ipc) {
+                Ok(bridge) => Some(bridge),
+                Err(error) => {
+                    eprintln!("NIP: provider bridge unavailable; remote extraction stays disabled: {error}");
+                    None
+                }
+            };
             let nip_state = nip_http::NipServiceState::default();
-            let nip_url = match nip_http::connect(app.handle()) {
+            let nip_url = match nip_http::start(app.handle(), bridge.as_ref()) {
                 Ok(service) => {
                     let url = service.url().to_owned();
                     nip_state.set(service);
                     Some(url)
                 }
                 Err(error) => {
-                    eprintln!("fina-scraper: service unavailable: {error}");
+                    eprintln!("NIP: service unavailable: {error}");
                     nip_state.set_error(error);
                     None
                 }

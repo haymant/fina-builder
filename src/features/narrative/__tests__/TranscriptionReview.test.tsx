@@ -67,6 +67,22 @@ describe('JobProgress', () => {
     expect(onCancel).toHaveBeenCalledWith(job)
   })
 
+  it('keeps transcript lookup available after a failed job, even without a direct event id', () => {
+    const onOpenEvent = vi.fn()
+    const failedJob = { ...job, state: 'failed' as const, event_id: null }
+    render(<JobProgress job={failedJob} mediaBase={mediaBase} onOpenEvent={onOpenEvent} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open retained transcript' }))
+    expect(onOpenEvent).toHaveBeenCalledWith(failedJob)
+  })
+
+  it('offers retry for a failed job even when no audio was cached', () => {
+    const onRetry = vi.fn()
+    const failedJob = { ...job, state: 'failed' as const, step: 'failed', audio_bytes: null, audio_path: null, audio_url_path: null, error_code: 'comfy_render_script_unavailable' }
+    render(<JobProgress job={failedJob} mediaBase={mediaBase} onRetryDownload={onRetry} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry transcription' }))
+    expect(onRetry).toHaveBeenCalledWith(failedJob)
+  })
+
   it('shows the committed transcript size without implying remote processing', () => {
     render(<JobProgress job={{ ...job, state: 'transcribed', chunks_completed: 7, transcript_characters: 5226, transcript_preview: 'Thousands of businesses…' }} mediaBase={mediaBase} />)
     expect(screen.getByText('Transcript committed')).toBeTruthy()

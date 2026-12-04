@@ -362,7 +362,7 @@ impl NipHttpClient {
         Ok(())
     }
 
-    fn request(&self, method: &str, params: Option<Value>) -> Result<Value, String> {
+    fn next_request_context(&self) -> Result<(i64, Option<String>), String> {
         let mut session = self
             .session
             .lock()
@@ -370,21 +370,41 @@ impl NipHttpClient {
         self.ensure_session(&mut session)?;
         let id = session.next_id;
         session.next_id += 1;
+        Ok((id, session.session_id.clone()))
+    }
+
+    fn request(&self, method: &str, params: Option<Value>) -> Result<Value, String> {
+        // Reserve the request ID under the session lock, then release it before
+        // network I/O. A synchronous legacy transcription can take minutes; it
+        // must not block status, cancellation, transcript lookup or extraction.
+        let (id, session_id) = self.next_request_context()?;
         let mut message = json!({"jsonrpc": "2.0", "id": id, "method": method});
         if let Some(params) = params {
             message["params"] = params;
         }
-        let session_id = session.session_id.clone();
         let (status, _, body) = self.post(&message, session_id.as_deref())?;
-        if status == 404 {
-            // The server may have expired a stateful session. Re-initialize once.
-            session.session_id = None;
-            session.initialized = false;
-            self.ensure_session(&mut session)?;
-            let session_id = session.session_id.clone();
-            let (status, _, body) = self.post(&message, session_id.as_deref())?;
+        if status != 404 {
             return rpc_result(status, &body);
         }
+
+        // The server may have expired a stateful session. Reset/reinitialize
+        // under the lock, but perform the retried tool call unlocked as well.
+        let (retry_id, retry_session_id) = {
+            let mut session = self
+                .session
+                .lock()
+                .map_err(|_| "NIP HTTP session lock failed".to_owned())?;
+            if session.session_id == session_id {
+                session.session_id = None;
+                session.initialized = false;
+            }
+            self.ensure_session(&mut session)?;
+            let id = session.next_id;
+            session.next_id += 1;
+            (id, session.session_id.clone())
+        };
+        message["id"] = json!(retry_id);
+        let (status, _, body) = self.post(&message, retry_session_id.as_deref())?;
         rpc_result(status, &body)
     }
 
@@ -496,7 +516,7 @@ fn rpc_result(status: u16, body: &str) -> Result<Value, String> {
 
 /// The one fina-scraper process that owns the canonical DuckDB file for this app run.
 pub struct NipService {
-    client: NipHttpClient,
+    client: Arc<NipHttpClient>,
     child: Option<Child>,
     url: String,
     pidfile: Option<PathBuf>,
@@ -580,6 +600,44 @@ fn reap_stale_engine(pidfile: &Path) {
     let _ = pidfile;
 }
 
+/// Reap fina-scraper processes from older desktop/sidecar launches that were
+/// never recorded in the current pidfile. This is deliberately restricted to
+/// binaries under this workspace; it must not kill an unrelated installation.
+#[cfg(unix)]
+fn reap_untracked_workspace_engines(scraper_binary: &Path) {
+    let expected = scraper_binary.to_string_lossy();
+    let output = match Command::new("pgrep").args(["-alf", "fina-scraper"]).output() {
+        Ok(output) => output,
+        Err(_) => return,
+    };
+    let current_pid = std::process::id() as i32;
+    let pids = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let pid = fields.next()?.parse::<i32>().ok()?;
+            let command = fields.collect::<Vec<_>>().join(" ");
+            (pid != current_pid && command.contains(expected.as_ref()) && command.contains(" mcp "))
+                .then_some(pid)
+        })
+        .collect::<Vec<_>>();
+    for pid in &pids {
+        unsafe { libc::kill(*pid, libc::SIGTERM) };
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    for pid in pids {
+        while unsafe { libc::kill(pid, 0) } == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if unsafe { libc::kill(pid, 0) } == 0 {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn reap_untracked_workspace_engines(_scraper_binary: &Path) {}
+
 /// Tauri-managed handle. Registration can fail without preventing the app from
 /// starting; the Narrative tab then reports the real startup error.
 #[derive(Clone, Default)]
@@ -627,25 +685,23 @@ impl NipServiceState {
     }
 
     pub fn list_tools(&self) -> Result<NipToolListing, String> {
-        self.service()?;
-        self.inner
-            .lock()
-            .map_err(|_| "NIP service lock failed".to_owned())?
-            .as_ref()
-            .ok_or_else(|| "NIP service is not running".to_owned())?
-            .client
-            .list_tools()
+        self.client_handle()?.list_tools()
     }
 
     pub fn call_tool(&self, name: &str, arguments: Value) -> Result<McpCallResult, String> {
+        self.client_handle()?.call_tool(name, arguments)
+    }
+
+    fn client_handle(&self) -> Result<Arc<NipHttpClient>, String> {
         self.service()?;
-        self.inner
+        Ok(self
+            .inner
             .lock()
             .map_err(|_| "NIP service lock failed".to_owned())?
             .as_ref()
             .ok_or_else(|| "NIP service is not running".to_owned())?
             .client
-            .call_tool(name, arguments)
+            .clone())
     }
 
     pub fn reset(&self) {
@@ -719,7 +775,7 @@ pub fn connect(_app: &AppHandle) -> Result<NipService, String> {
     let base_url = base_url.trim_end_matches('/').to_owned();
     wait_for_external_health(&base_url)?;
     Ok(NipService {
-        client: NipHttpClient::new(format!("{base_url}/mcp")),
+        client: Arc::new(NipHttpClient::new(format!("{base_url}/mcp"))),
         child: None,
         url: base_url,
         pidfile: None,
@@ -778,8 +834,10 @@ pub fn start(app: &AppHandle, bridge: Option<&NipBridgeInfo>) -> Result<NipServi
     );
     let pidfile = pidfile_for(&data_dir);
     // A previous run that was killed rather than shut down still owns the
-    // DuckDB lock; starting a second engine would only fail.
+    // DuckDB lock; starting a second engine would only fail. The pidfile is
+    // necessary but not sufficient because older external sidecars predate it.
     reap_stale_engine(&pidfile);
+    reap_untracked_workspace_engines(Path::new(&scraper_binary));
     let mut env = vec![
         ("FINA_SCRAPER_BIN".to_string(), scraper_binary.clone()),
         (
@@ -794,6 +852,7 @@ pub fn start(app: &AppHandle, bridge: Option<&NipBridgeInfo>) -> Result<NipServi
     if let Some(bridge) = bridge {
         env.push(("NIP_RIGA_BRIDGE_URL".to_string(), bridge.url.clone()));
         env.push(("NIP_RIGA_BRIDGE_TOKEN".to_string(), bridge.token.clone()));
+        env.extend(bridge.provider_env.iter().cloned());
     }
     let dotenv_env = crate::mcp_commands::engine_env(app);
     let explicit_local_keys: HashSet<&str> = local_model_env_keys()
@@ -931,7 +990,7 @@ pub fn start(app: &AppHandle, bridge: Option<&NipBridgeInfo>) -> Result<NipServi
     // leave a pidfile that a later run would try to reap.
     let _ = std::fs::write(&pidfile, child.id().to_string());
     Ok(NipService {
-        client: NipHttpClient::new(format!("{url}/mcp")),
+        client: Arc::new(NipHttpClient::new(format!("{url}/mcp"))),
         child: Some(child),
         url,
         pidfile: Some(pidfile),
@@ -988,9 +1047,9 @@ fn wait_until_ready(
     while std::time::Instant::now() < deadline {
         if let Some(status) = child
             .try_wait()
-            .map_err(|error| format!("could not inspect the NIP process: {error}"))?
+            .map_err(|error| format!("could not inspect the fina-scraper process: {error}"))?
         {
-            let summary = format!("nip-engine exited during startup ({status})");
+            let summary = format!("fina-scraper exited during startup ({status})");
             return Err(startup_log
                 .and_then(|(path, offset)| startup_log_detail(path, offset))
                 .map(|detail| format!("{summary}: {detail}"))
@@ -1014,6 +1073,39 @@ fn wait_until_ready(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_ids_are_reserved_without_holding_the_session_lock_for_io() {
+        let client = NipHttpClient::new("http://127.0.0.1:1/mcp".into());
+        {
+            let mut session = client.session.lock().unwrap();
+            session.session_id = Some("fixture-session".into());
+            session.initialized = true;
+        }
+
+        let first = client.next_request_context().unwrap();
+        let second = client.next_request_context().unwrap();
+
+        assert_eq!(first, (1, Some("fixture-session".into())));
+        assert_eq!(second, (2, Some("fixture-session".into())));
+        assert!(client.session.try_lock().is_ok());
+    }
+
+    #[test]
+    fn cloned_client_handle_does_not_keep_the_service_state_locked() {
+        let state = NipServiceState::default();
+        state.set(NipService {
+            client: Arc::new(NipHttpClient::new("http://127.0.0.1:1/mcp".into())),
+            child: None,
+            url: "http://127.0.0.1:1".into(),
+            pidfile: None,
+        });
+
+        let client = state.client_handle().unwrap();
+        state.stop();
+
+        assert_eq!(Arc::strong_count(&client), 1);
+    }
 
     #[test]
     fn validates_literal_loopback_urls_and_model_ids() {
@@ -1154,14 +1246,6 @@ mod tests {
         assert!(!request.to_ascii_lowercase().contains("authorization:"));
     }
 
-    fn engine_binary() -> Option<std::path::PathBuf> {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        ["target/release/nip-engine", "target/debug/nip-engine"]
-            .iter()
-            .map(|relative| root.join(relative))
-            .find(|candidate| candidate.is_file())
-    }
-
     fn scraper_binary() -> Option<std::path::PathBuf> {
         if let Some(binary) = std::env::var_os("FINA_SCRAPER_BIN").map(std::path::PathBuf::from) {
             if binary.is_file() {
@@ -1207,10 +1291,6 @@ mod tests {
 
     #[test]
     fn lists_and_calls_nip_tools_over_streamable_http() {
-        let Some(binary) = engine_binary() else {
-            eprintln!("skipping: nip-engine binary is not built");
-            return;
-        };
         let Some(scraper_binary) = scraper_binary() else {
             eprintln!("skipping: fina-scraper binary is not built");
             return;
@@ -1221,12 +1301,12 @@ mod tests {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
-        let mut child = Command::new(binary)
+        let mut child = Command::new(scraper_binary)
+            .arg("mcp")
             .arg("--transport")
-            .arg("http")
+            .arg("streamable-http")
             .arg("--bind")
             .arg(format!("127.0.0.1:{port}"))
-            .env("FINA_SCRAPER_BIN", &scraper_binary)
             .env("NIP_DATA_DIR", &data_dir)
             .env("NIP_LAKE_DIR", &lake_dir)
             .stdin(Stdio::null())
@@ -1238,11 +1318,8 @@ mod tests {
             let client = NipHttpClient::new(format!("http://127.0.0.1:{port}/mcp"));
             let listing = client.list_tools()?;
             assert!(
-                listing
-                    .tools
-                    .iter()
-                    .any(|tool| tool.name == "create_source"),
-                "nip-engine must advertise create_source: {:?}",
+                listing.tools.iter().any(|tool| tool.name == "health"),
+                "fina-scraper must advertise health: {:?}",
                 listing
                     .tools
                     .iter()
@@ -1255,9 +1332,17 @@ mod tests {
                 health
                     .structured_content
                     .as_ref()
-                    .and_then(|value| value.get("schema_version"))
-                    .and_then(Value::as_u64),
-                Some(23)
+                    .and_then(|value| value.get("service"))
+                    .and_then(Value::as_str),
+                Some("fina-scraper")
+            );
+            assert_eq!(
+                health
+                    .structured_content
+                    .as_ref()
+                    .and_then(|value| value.get("readiness"))
+                    .and_then(Value::as_str),
+                Some("ready")
             );
             Ok(())
         });
