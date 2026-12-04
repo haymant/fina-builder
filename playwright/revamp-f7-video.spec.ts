@@ -19,6 +19,44 @@ async function createProjectAndEpisode(page: import('@playwright/test').Page, ti
 }
 
 test.describe('F7 thesis-first video', () => {
+  test('narration control follows live ComfyUI readiness and manual refresh', async ({ page }) => {
+    test.setTimeout(180_000)
+    await stubF7(page)
+    await openVideo(page)
+    await createProjectAndEpisode(page, 'F7 Comfy Narration Gate')
+    await page.getByTestId('thesis-select').selectOption('thesis-f7-good')
+    await page.getByTestId('thesis-load-button').click()
+    await page.getByTestId('thesis-start-episode').click()
+    await page.getByTestId('thesis-build-storyboard').click()
+
+    const narration = page.getByTestId('video-narrate-toggle')
+    const ttsCapability = page.locator('.video-capability').filter({ hasText: 'TTS / narration audio' }).locator('strong')
+    await expect(ttsCapability).toHaveText('unavailable')
+    await expect(narration).toBeDisabled()
+    await expect(page.getByTestId('video-render-button')).toContainText('Render silent MP4')
+
+    await page.evaluate(() => {
+      const browserWindow = window as unknown as { __TAURI_INTERNALS__?: { invoke: (command: string) => Promise<unknown> } }
+      browserWindow.__TAURI_INTERNALS__ = {
+        invoke: async (command) => {
+          if (command === 'nip_comfy_tts_status') return {
+            ready: true,
+            provider: 'comfyui-qwen3-tts',
+            model: 'Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice',
+            voiceId: 'Ryan',
+            detail: 'ComfyUI and Qwen3-TTS nodes are ready.',
+          }
+          throw new Error(`Unexpected Tauri command in readiness test: ${command}`)
+        },
+      }
+    })
+    await page.getByTestId('video-comfy-refresh').click()
+    await expect(ttsCapability).toHaveText('ready')
+    await expect(narration).toBeEnabled()
+    await narration.check()
+    await expect(page.getByTestId('video-render-button')).toContainText('Render narrated MP4')
+  })
+
   test('thesis entry builds an 8-beat storyboard and publish unlocks only after QA + visual review', async ({ page }) => {
     test.setTimeout(180_000)
     const state = await stubF7(page)
@@ -70,15 +108,8 @@ test.describe('F7 thesis-first video', () => {
     await expect(page.getByTestId('publish-button')).toBeDisabled()
 
     // Export: profile → preflight → start → manifest read back.
-    // KNOWN APP DEFECT (F7 finding, not a stub problem): startExport in
-    // VideoWorkspace.tsx reads `(result.job)?.job_id`, but nip.callTool
-    // camelCases structuredContent (rigaTransport unwrapToolResult), so the
-    // key is `jobId` — and the real nip-engine returns
-    // result["job"]["job_id"] (main.rs fina_video_export_start). The read is
-    // therefore always undefined and startExport throws 'Export start
-    // returned no job handle.' The export-manifest assertion below fails
-    // until that one-line read is fixed (jobId with a job_id fallback).
-    // App code was NOT changed: F7's brief forbids it (test ids only).
+    // Verify that the job handle is resolved and the canonical export manifest
+    // is read back before publication can proceed.
     await page.getByTestId('export-profiles-button').click()
     await expect(page.getByTestId('export-profile-select')).toHaveValue('mp4-h264-720p30-preview-v1')
     await page.getByTestId('export-preflight-button').click()

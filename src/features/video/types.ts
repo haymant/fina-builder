@@ -131,6 +131,33 @@ export interface VideoAudioCue {
   asset_id: string | null
 }
 
+/** Canonical immutable NIP audio-cue record, distinct from the storyboard projection above. */
+export interface VideoAudioCueRecord {
+  cue_id: string
+  revision: number
+  project_id: string
+  project_revision: number
+  episode_id: string
+  episode_revision: number
+  storyboard_id: string
+  storyboard_revision: number
+  scene_id: string | null
+  scene_revision: number | null
+  asset_id: string
+  asset_revision: number
+  source_text: string
+  source_text_hash: string
+  voice_id: string
+  provider: string
+  production_metadata: Record<string, unknown>
+  duration_ms: number
+  sample_count: number
+  sample_rate: number
+  channels: number
+  evidence: VideoEvidenceRef[]
+  created_at: string
+}
+
 export interface VideoStoryboardSlide {
   slide_id: string
   ordinal: number

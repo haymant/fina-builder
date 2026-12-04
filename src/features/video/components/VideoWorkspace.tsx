@@ -1,6 +1,6 @@
 import { Clapperboard, Download, FileCheck2, Film, Plus, RefreshCw, ShieldCheck, Sparkles, Trash2, Video as VideoIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-import { videoApi, thesisApi, VIDEO_PREVIEW_PROFILE_ID, type VideoTimelineBuildResult, type VideoExportProfile } from '../api'
+import { videoApi, thesisApi, VIDEO_PREVIEW_PROFILE_ID, type ComfyTtsStatus, type VideoTimelineBuildResult, type VideoExportProfile } from '../api'
 import { narrativeApi } from '../../narrative/api'
 import { claimsForEvent, type VideoClaimOption } from '../claim-selection'
 import { buildSelectedClaimsStoryboard, buildTranscriptStoryboard, type VideoStoryboardDraft } from '../storyboard'
@@ -15,6 +15,7 @@ import type {
   VideoProject,
   VideoQaFinding,
   VideoSourceEvent,
+  VideoScene,
   VideoStoryboardDocument,
   VideoVisualSpec,
   VideoWorkflow,
@@ -158,6 +159,20 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
   // Silent is the honest default until the host explicitly reports a working TTS engine.
   // The checkbox is disabled when unavailable, so its state must not start as a hidden narration request.
   const [narrate, setNarrate] = useState(false)
+  const [comfyTtsStatus, setComfyTtsStatus] = useState<ComfyTtsStatus | null>(null)
+  const [comfyStatusChecking, setComfyStatusChecking] = useState(false)
+  const [narrationGenerating, setNarrationGenerating] = useState(false)
+  const refreshComfyTtsStatus = useCallback(async () => {
+    setComfyStatusChecking(true)
+    try {
+      setComfyTtsStatus(await videoApi.comfyTtsStatus())
+    } catch (error) {
+      setComfyTtsStatus({ ready: false, provider: 'comfyui-qwen3-tts', model: 'Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice', voiceId: 'Ryan', detail: error instanceof Error ? error.message : 'ComfyUI status could not be checked.' })
+    } finally {
+      setComfyStatusChecking(false)
+    }
+  }, [])
+  useEffect(() => { void refreshComfyTtsStatus() }, [refreshComfyTtsStatus])
   const [activeJob, setActiveJob] = useState<VideoJob | null>(null)
   const [jobNotice, setJobNotice] = useState<string | null>(null)
   const [episodes, setEpisodes] = useState<VideoEpisode[]>([])
@@ -651,12 +666,161 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
     }
   }
 
+  const prepareRegisteredNarration = async (visualSpecs: Array<{ spec_id: string; revision: number }>) => {
+    if (!episode) throw new Error('Open an episode before generating narration.')
+    const workItems: Array<{ spec: VideoVisualSpec; scene: VideoScene; cueId: string; sourceText: string; evidence: VideoEvidenceRef[]; targetDurationMs: number }> = []
+    for (const reference of visualSpecs) {
+      const slide = storyboard?.slides.find((item) => item.visual_spec.spec_id === reference.spec_id && item.visual_spec.revision === reference.revision)
+      const spec = slide?.visual_spec ?? persistedSpecs.find((item) => item.spec_id === reference.spec_id && item.revision === reference.revision)
+      if (!spec) throw new Error(`Saved visual spec ${reference.spec_id}@${reference.revision} could not be loaded.`)
+      if (!spec.scene_id) throw new Error(`Visual spec ${reference.spec_id} is not linked to a scene, so it has no persisted narration text.`)
+      const scene = slide?.scene ?? await videoApi.getScene(spec.scene_id)
+      const sourceText = scene.narration_text?.trim() ?? ''
+      if (!sourceText) throw new Error(`Scene ${scene.scene_id} has no persisted narration text.`)
+      const evidenceRefs = slide?.evidence ?? spec.sources
+        .filter((source) => ['event', 'claim', 'backtest', 'thesis'].includes(source.source_kind))
+        .map((source) => ({
+          evidence_kind: source.source_kind,
+          evidence_id: source.source_id,
+          start_offset: source.start_offset ?? null,
+          end_offset: source.end_offset ?? null,
+          quote: source.quote ?? null,
+        }))
+      const targetDurationMs = spec.duration_ms || scene.duration_ms || 0
+      if (!targetDurationMs) throw new Error(`Scene ${scene.scene_id} has no valid render duration.`)
+      workItems.push({ spec, scene, cueId: slide?.audio_cue.cue_id ?? id('audio-cue'), sourceText, evidence: evidenceRefs, targetDurationMs })
+    }
+
+    const cueLists = new Map<string, Awaited<ReturnType<typeof videoApi.listAudioCues>>>()
+    const assets = await videoApi.listAssets(500)
+    const verified: Array<{ sceneId: string; cueId: string; assetId: string; durationMs: number }> = []
+    for (let index = 0; index < workItems.length; index += 1) {
+      const item = workItems[index]
+      onMessage(`Preparing ComfyUI Qwen3-TTS narration ${index + 1}/${workItems.length} from the persisted scene script…`)
+      const storyboardRevision = 1 // Current Video Workspace storyboards are created at revision 1.
+      let cueList = cueLists.get(item.scene.storyboard_id)
+      if (!cueList) {
+        cueList = await videoApi.listAudioCues(item.scene.storyboard_id, storyboardRevision, 200)
+        cueLists.set(item.scene.storyboard_id, cueList)
+      }
+      const latestById = new Map<string, typeof cueList[number]>()
+      for (const cue of cueList) {
+        if (cue.scene_id !== item.scene.scene_id || cue.scene_revision !== item.scene.revision) continue
+        const current = latestById.get(cue.cue_id)
+        if (!current || cue.revision > current.revision) latestById.set(cue.cue_id, cue)
+      }
+      const matching = [...latestById.values()].filter((cue) => cue.provider === 'comfyui-qwen3-tts'
+        && cue.voice_id === 'Ryan'
+        && cue.production_metadata.workflow_id === 'qwen3_tts_local'
+        && cue.production_metadata.model === 'Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice'
+        && cue.source_text === item.sourceText)
+      if (matching.length > 1) throw new Error(`Scene ${item.scene.scene_id} has multiple current Qwen narration cues; resolve the duplicate before rendering.`)
+      let cue = matching[0]
+      let asset = cue ? assets.find((candidate) => candidate.asset_id === cue?.asset_id
+        && candidate.revision === cue?.asset_revision
+        && candidate.asset_kind === 'audio'
+        && candidate.mime_type === 'audio/flac'
+        && candidate.provider === 'comfyui-qwen3-tts'
+        && candidate.workflow_id === 'qwen3_tts_local'
+        && candidate.model === 'Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice'
+        && candidate.capability_state === 'ready'
+        && candidate.relative_path) : undefined
+      if (!cue || !asset) {
+        const artifact = await videoApi.generateComfyTts(item.sourceText)
+        const cueId = cue?.cue_id ?? item.cueId
+        const cueRevision = Math.max(0, ...cueList.filter((existing) => existing.cue_id === cueId).map((existing) => existing.revision)) + 1
+        const assetId = id('audio-asset')
+        const createdAt = now()
+        const audioAsset: VideoAsset = {
+          asset_id: assetId,
+          revision: 1,
+          asset_kind: 'audio',
+          relative_path: artifact.relativePath,
+          mime_type: 'audio/flac',
+          content_hash: artifact.contentHash,
+          width: null,
+          height: null,
+          duration_ms: artifact.durationMs,
+          provider: artifact.provider,
+          workflow_id: artifact.workflowId,
+          model: artifact.model,
+          reproducibility: 'nondeterministic',
+          capability_state: 'ready',
+          license_state: 'internal_review_only',
+          job_id: null,
+          created_at: createdAt,
+        }
+        await videoApi.registerAsset(audioAsset)
+        await videoApi.linkAssetLineage({
+          asset_id: assetId,
+          asset_revision: 1,
+          upstream_kind: 'scene',
+          upstream_id: item.scene.scene_id,
+          upstream_revision: item.scene.revision,
+          relationship: 'narration_for_scene',
+          input_hash: artifact.sourceTextHash,
+          created_at: createdAt,
+        })
+        const cueRecord = {
+          cue_id: cueId,
+          revision: cueRevision,
+          project_id: project.project_id,
+          project_revision: project.revision,
+          episode_id: episode.episode_id,
+          episode_revision: episode.revision,
+          storyboard_id: item.scene.storyboard_id,
+          storyboard_revision: storyboardRevision,
+          scene_id: item.scene.scene_id,
+          scene_revision: item.scene.revision,
+          asset_id: assetId,
+          asset_revision: 1,
+          source_text: item.sourceText,
+          source_text_hash: artifact.sourceTextHash,
+          voice_id: artifact.voiceId,
+          provider: artifact.provider,
+          production_metadata: {
+            workflow_id: artifact.workflowId,
+            model: artifact.model,
+            language: artifact.language,
+            precision: artifact.precision,
+            generated_at: createdAt,
+          },
+          duration_ms: artifact.durationMs,
+          sample_count: artifact.sampleCount,
+          sample_rate: artifact.sampleRate,
+          channels: artifact.channels,
+          evidence: item.evidence,
+          created_at: createdAt,
+        }
+        await videoApi.registerAudioCue(cueRecord)
+        cue = await videoApi.getAudioCue(cueId, cueRevision)
+        if (cue.asset_id !== assetId || cue.source_text !== item.sourceText || cue.source_text_hash !== artifact.sourceTextHash) {
+          throw new Error(`Audio cue ${cueId}@${cueRevision} readback did not match the generated scene narration.`)
+        }
+        asset = audioAsset
+        assets.push(audioAsset)
+        cueList.push(cue)
+        cueLists.set(item.scene.storyboard_id, cueList)
+      }
+      if (!cue || !asset) throw new Error(`Scene ${item.scene.scene_id} narration asset was not registered.`)
+      verified.push({ sceneId: item.scene.scene_id, cueId: cue.cue_id, assetId: cue.asset_id, durationMs: cue.duration_ms })
+    }
+    setStoryboard((current) => current ? {
+      ...current,
+      audio_provider_state: 'ready',
+      slides: current.slides.map((slide) => {
+        const cue = verified.find((item) => item.sceneId === slide.scene.scene_id)
+        return cue ? { ...slide, audio_cue: { ...slide.audio_cue, status: 'ready', asset_id: cue.assetId, duration_ms: cue.durationMs } } : slide
+      }),
+    } : current)
+  }
+
   const renderLinkZag = async () => {
     const visualSpecs = storyboard?.slides.map((slide) => ({ spec_id: slide.visual_spec.spec_id, revision: slide.visual_spec.revision }))
       ?? persistedSpecs.map((spec) => ({ spec_id: spec.spec_id, revision: spec.revision }))
     if (!visualSpecs.length) { onMessage('Build and save the slides storyboard before rendering.'); return }
-    if (narrate && capabilities?.tts !== 'ready') {
-      const reason = capabilities?.tts_reason || capabilities?.tts_detail?.blockers?.[0] || 'local Qwen3-TTS is not ready'
+    if (narrate && comfyTtsStatus?.ready !== true) {
+      const reason = comfyTtsStatus?.detail || 'ComfyUI Qwen3-TTS is not ready'
       setJobNotice(`Narrated render blocked: ${reason}. No silent fallback was started.`)
       onMessage(`Narrated render blocked: ${reason}.`)
       return
@@ -677,8 +841,13 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
     setJobNotice(null)
     const shouldNarrate = narrate
     try {
+      if (shouldNarrate) {
+        setNarrationGenerating(true)
+        await prepareRegisteredNarration(visualSpecs)
+        setNarrationGenerating(false)
+      }
       const result = await videoApi.renderLinkZag(visualSpecs, captureMode, shouldNarrate)
-      onMessage(`Video job ${result.job_id} queued for all ${visualSpecs.length} saved slides in ${captureMode} mode${shouldNarrate ? ' with local Qwen3-TTS narration' : ' (silent)'}.`)
+      onMessage(`Video job ${result.job_id} queued for all ${visualSpecs.length} saved slides in ${captureMode} mode${shouldNarrate ? ' with registered ComfyUI Qwen3-TTS narration' : ' (silent)'}.`)
       await pollJob(result)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'LinkZag render failed.'
@@ -686,6 +855,7 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
       onMessage(message)
     } finally {
       setRendering(false)
+      setNarrationGenerating(false)
     }
   }
 
@@ -855,11 +1025,13 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
   const isThesisEpisode = episode?.origin === 'thesis'
   const verification = thesisBundle?.verification ?? null
   const verificationBlockers = verification?.blockers ?? []
-  const qaCheckSummary = (qaReport?.checkSummary ?? {}) as { passed?: number; warnings?: number; blockers?: number; notRun?: number }
+  const qaCheckSummary = (qaReport?.checkSummary ?? qaReport?.check_summary ?? {}) as { passed?: number; warnings?: number; blockers?: number; notRun?: number; not_run?: number }
   const qaDecision = typeof qaReport?.decision === 'string' ? qaReport.decision : null
-  const qaExecution = typeof qaReport?.executionState === 'string' ? qaReport.executionState : null
+  const qaExecution = typeof qaReport?.executionState === 'string' ? qaReport.executionState
+    : typeof qaReport?.execution_state === 'string' ? qaReport.execution_state : null
+  const qaNotRun = qaCheckSummary.notRun ?? qaCheckSummary.not_run
   const qaPassed = qaReport !== null && qaExecution === 'complete' && (qaDecision === 'allow' || qaDecision === 'allow_with_warnings')
-    && (qaCheckSummary.blockers ?? 0) === 0 && (qaCheckSummary.notRun ?? 0) === 0
+    && (qaCheckSummary.blockers ?? 0) === 0 && (qaNotRun ?? 0) === 0
   const exportManifestId = typeof exportManifest?.manifestId === 'string' ? exportManifest.manifestId
     : typeof exportManifest?.manifest_id === 'string' ? exportManifest.manifest_id
     : typeof (exportManifest as { id?: unknown } | null)?.id === 'string' ? String((exportManifest as { id: unknown }).id) : ''
@@ -920,10 +1092,9 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
   const jobLineage = activeJob?.output_manifest?.lineage ?? []
   const normalizedClaimFilter = claimFilter.trim().toLocaleLowerCase()
   const filteredClaimOptions = claimOptions.filter(({ claim }) => [claim.claim_text, claim.speaker_or_author, claim.provider, claim.model, claim.claim_id].some((value) => value?.toLocaleLowerCase().includes(normalizedClaimFilter)))
-  const ttsReady = capabilities?.tts === 'ready'
-  const ttsReason = capabilities?.tts_reason || capabilities?.tts_detail?.blockers?.[0] || 'local Qwen3-TTS is not configured'
-  const ttsEngine = capabilities?.tts_detail?.tts_engine ?? null
-  const ttsEngineLabel = capabilities?.tts_detail?.engines?.find((entry) => entry.id === ttsEngine)?.label ?? ttsEngine ?? 'Qwen3-TTS'
+  const ttsReady = comfyTtsStatus?.ready === true
+  const ttsReason = comfyTtsStatus?.detail || (comfyStatusChecking ? 'Checking ComfyUI and Qwen3-TTS readiness…' : 'ComfyUI Qwen3-TTS is unavailable')
+  const ttsEngineLabel = 'ComfyUI Qwen3-TTS · Ryan'
 
   return <div className="video-page" data-testid="video-episode-workspace">
     <header className="video-hero"><div><button type="button" className="video-back" onClick={onBack}>← Projects</button><p className="eyebrow">Project v{project.revision} · {project.status}</p><h1>{project.title}</h1><p>Episode → narrative → slides → scenes, shots, and audio cues. Source text remains in NIP.</p></div><span className="video-chip video-chip-strong">{capabilities?.planning ?? 'planning'}</span></header>
@@ -935,7 +1106,7 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
         <span className="video-footnote">{persistedSpecs.length ? `${persistedSpecs.length} saved slide spec${persistedSpecs.length === 1 ? '' : 's'} ready to render.` : 'No saved slides for this episode yet.'}</span>
       </>}
     </section> : null}
-    <section className="video-capability-grid"><Capability label="Planning" state={capabilities?.planning} /><Capability label="Evidence linkage" state={capabilities?.evidence_linkage} /><Capability label="Capture modes" state="Flash default · Full available" /><Capability label="TTS / narration audio" state={capabilities?.tts} /></section>
+    <section className="video-capability-grid"><Capability label="Planning" state={capabilities?.planning} /><Capability label="Evidence linkage" state={capabilities?.evidence_linkage} /><Capability label="Capture modes" state="Flash default · Full available" /><Capability label="TTS / narration audio" state={ttsReady ? 'ready' : comfyStatusChecking ? 'checking' : 'unavailable'} /></section>
     {jobNotice ? <section className={`video-job-banner ${activeJob?.status === 'succeeded' ? 'is-success' : activeJob?.status === 'failed' || activeJob?.status === 'cancelled' ? 'is-error' : 'is-info'}`} role={activeJob?.status === 'failed' ? 'alert' : 'status'}><div><strong>Video job {activeJob?.status ?? 'notice'}</strong><p>{jobNotice}</p>{activeJob ? <small>{activeJob.job_id} · {Math.round(activeJob.progress_millis / 1000)}% · {activeJob.cancellation_requested ? 'cancellation requested' : 'durable state persisted'}</small> : null}</div><div className="video-job-actions">{activeJob && !['succeeded', 'failed', 'cancelled'].includes(activeJob.status) ? <button type="button" className="video-secondary-button" onClick={() => void cancelActiveJob()}>Cancel</button> : null}{activeJob && ['failed', 'cancelled'].includes(activeJob.status) ? <button type="button" className="video-primary-button" onClick={() => void retryActiveJob()} disabled={rendering}>Retry job</button> : null}<button type="button" className="video-secondary-button" onClick={() => setJobNotice(null)}>Dismiss</button></div></section> : null}
     {activeJob?.status === 'succeeded' && jobLineage.length ? <p className="video-footnote" data-testid="video-job-lineage">Final asset retains {jobLineage.length} upstream links: {jobLineage.filter((item) => item.upstream_kind === 'visual_spec').length} saved slide specs and {jobLineage.filter((item) => item.upstream_kind === 'event' || item.upstream_kind === 'claim').length} canonical event/claim sources.</p> : null}
     {episode ? <section className="video-card">
@@ -1006,8 +1177,8 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
           : spec.payload.label ?? 'Scene transition'
         return <article className="video-scene-card" key={spec.spec_id} data-testid={`persisted-slide-${index + 1}`}><span>0{index + 1}</span><strong>{spec.template.replaceAll('_', ' ')}</strong><p>{label}</p><small>{Math.round(spec.duration_ms / 1000)}s · saved spec v{spec.revision} · {spec.sources.length} source{spec.sources.length === 1 ? '' : 's'}</small></article>
       })}</div><p className="video-footnote" role="status">These slides were saved from a previous storyboard and are ready to render. Rebuild only when you want to replace them from a new claim selection.</p></> : <p className="video-footnote">{sourceEvent ? 'Select one or more eligible claims above to build the storyboard. No event-only placeholder beats are added.' : 'Load a retained event, review its stored claims, and explicitly select which claims should appear in the storyboard.'}</p>}
-      <p className="video-footnote">{ttsReady ? (narrate ? (ttsEngine === null || ttsEngine === 'comfy_qwen3' ? 'Narration: each scene’s audio cue is synthesized locally with Qwen3-TTS through ComfyUI and muxed into this MP4.' : `Narration: each scene’s audio cue is synthesized locally with ${ttsEngineLabel} (fallback — ComfyUI Qwen3 unavailable) and muxed into this MP4.`) : 'Narration is off for this render; the MP4 will be silent.') : `Narration unavailable: ${ttsReason}. The MP4 will be silent.`}</p>
-      <div className="video-card-head video-storyboard-head"><div><p className="eyebrow">LinkZag renderer</p><h2>Commentary video capture</h2></div><div className="video-render-controls"><label className="video-render-mode">Capture mode<select aria-label="Capture mode" data-testid="video-capture-mode" value={captureMode} onChange={(event) => setCaptureMode(event.target.value as 'flash' | 'full')} disabled={rendering}><option value="flash">Flash · real-time preview (Canvas)</option><option value="full">Full · deterministic screenshots (SVG)</option></select></label><label className="video-render-mode video-narrate-toggle" title={ttsReady ? `Synthesize each audio cue locally with ${ttsEngineLabel}` : ttsReason}><input type="checkbox" aria-label={`Narrate with ${ttsEngineLabel}`} data-testid="video-narrate-toggle" checked={narrate && ttsReady} disabled={!ttsReady || rendering} onChange={(event) => setNarrate(event.target.checked)} /> Narration ({ttsEngineLabel})</label><button className="video-primary-button" type="button" data-testid="video-render-button" onClick={() => void renderLinkZag()} disabled={rendering || (!storyboard && persistedSpecs.length === 0)}><Clapperboard size={14} /> {rendering ? 'Rendering…' : storyboard ? (ttsReady && narrate ? 'Render narrated MP4' : 'Render silent MP4') : `Render ${persistedSpecs.length || ''} saved slide${persistedSpecs.length === 1 ? '' : 's'} · MP4`}</button></div></div>
+      <p className="video-footnote">{ttsReady ? (narrate ? 'Narration: persisted scene scripts are synthesized through the local ComfyUI Qwen3-TTS sidecar, registered as canonical audio cues, then muxed into this MP4.' : 'Narration is off for this render; the MP4 will be silent.') : `Narration unavailable: ${ttsReason}. Enable narration only after the ComfyUI sidecar reports ready.`}</p>
+      <div className="video-card-head video-storyboard-head"><div><p className="eyebrow">LinkZag renderer</p><h2>Commentary video capture</h2></div><div className="video-render-controls"><label className="video-render-mode">Capture mode<select aria-label="Capture mode" data-testid="video-capture-mode" value={captureMode} onChange={(event) => setCaptureMode(event.target.value as 'flash' | 'full')} disabled={rendering}><option value="flash">Flash · real-time preview (Canvas)</option><option value="full">Full · deterministic screenshots (SVG)</option></select></label><label className="video-render-mode video-narrate-toggle" title={ttsReady ? `Synthesize each audio cue locally with ${ttsEngineLabel}` : ttsReason}><input type="checkbox" aria-label={`Narrate with ${ttsEngineLabel}`} data-testid="video-narrate-toggle" checked={narrate && ttsReady} disabled={!ttsReady || rendering || narrationGenerating} onChange={(event) => setNarrate(event.target.checked)} /> Narration ({ttsEngineLabel})</label><button className="video-secondary-button" type="button" data-testid="video-comfy-refresh" onClick={() => void refreshComfyTtsStatus()} disabled={comfyStatusChecking || rendering} title="Check the local ComfyUI sidecar again">{comfyStatusChecking ? 'Checking ComfyUI…' : 'Refresh ComfyUI status'}</button><button className="video-primary-button" type="button" data-testid="video-render-button" onClick={() => void renderLinkZag()} disabled={rendering || narrationGenerating || (!storyboard && persistedSpecs.length === 0)}><Clapperboard size={14} /> {narrationGenerating ? 'Generating narration…' : rendering ? 'Rendering…' : storyboard ? (ttsReady && narrate ? 'Render narrated MP4' : 'Render silent MP4') : `Render ${persistedSpecs.length || ''} saved slide${persistedSpecs.length === 1 ? '' : 's'} · MP4`}</button></div></div>
       <p className="video-footnote">Flash is the speed-first default and may drop frames on a slow CPU. Choose Full when you need deterministic frame-by-frame capture or Flash motion/text quality is not acceptable.</p>
       <section className="video-card" aria-labelledby="video-qa-heading" data-testid="qa-section">
         <div className="video-card-head"><div><p className="eyebrow">Step 5 · QA</p><h2 id="video-qa-heading">QA + visual review</h2></div><span className="video-chip">{qaReport ? `QA ${qaDecision ?? 'unknown'}` : verificationBlockers.length ? `${verificationBlockers.length} gate blocker${verificationBlockers.length === 1 ? '' : 's'}` : 'QA not run'}</span></div>
@@ -1019,7 +1190,7 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
         <p>Deterministic QA (evaluator-produced, never authored here) runs against the ready timeline:</p>
         <div className="video-inline-actions">
           <button className="video-secondary-button" type="button" data-testid="qa-run-button" onClick={() => void runQa()} disabled={qaRunning || !timelineResult || timelineResult.status !== 'ready'}>{qaRunning ? 'Running QA…' : 'Run deterministic QA'}</button>
-          {qaReport ? <span className="video-chip video-chip-strong">decision {qaDecision ?? 'unknown'} · execution {qaExecution ?? 'unknown'} · passed {qaCheckSummary.passed ?? '?'} · warnings {qaCheckSummary.warnings ?? '?'} · blockers {qaCheckSummary.blockers ?? '?'} · not run {qaCheckSummary.notRun ?? '?'}</span> : <span className="video-footnote">Build a ready timeline first.</span>}
+          {qaReport ? <span className="video-chip video-chip-strong">decision {qaDecision ?? 'unknown'} · execution {qaExecution ?? 'unknown'} · passed {qaCheckSummary.passed ?? '?'} · warnings {qaCheckSummary.warnings ?? '?'} · blockers {qaCheckSummary.blockers ?? '?'} · not run {qaNotRun ?? '?'}</span> : <span className="video-footnote">Build a ready timeline first.</span>}
         </div>
         {qaReport && Array.isArray(qaReport.findings) ? <div className="video-qa-findings">{(qaReport.findings as Array<{ code?: string; severity?: string; message?: string }>).map((finding, index) => <p key={`${finding.code ?? 'finding'}-${index}`} className={finding.severity === 'blocker' ? 'video-claim-warning' : 'video-footnote'} data-testid={`qa-evaluator-finding-${finding.code ?? index}`}><strong>{finding.code ?? 'finding'} ({finding.severity ?? 'unknown'}):</strong> {finding.message ?? ''}</p>)}</div> : null}
         <p>QA does not replace manual visual review — both are shown separately:</p>
@@ -1081,7 +1252,7 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
       {timelineHistory.length || exportHistory.length ? <section className="video-card" data-testid="video-production-history"><h2>Persisted production history</h2><p>{timelineHistory.length} EDL revision(s) · {exportHistory.length} producer export(s)</p>{timelineHistory.map((item) => <button className="video-secondary-button" type="button" key={`${item.timeline_id}-${item.revision}`} onClick={() => void videoApi.getTimelineEdl({ id: item.timeline_id, revision: item.revision }).then((edl) => onMessage(`Read persisted EDL ${edl.timeline_id}@${edl.revision} · ${edl.build_status} · ${edl.timeline_hash}`)).catch((error) => onMessage(error instanceof Error ? error.message : 'Timeline readback failed.'))}>Read EDL {item.timeline_id}@{item.revision}</button>)}{exportHistory.map((item, index) => { const ref = item.manifest_ref as { id?: string; revision?: number } | undefined; const id = ref?.id ?? String(item.manifest_id ?? ''); const revision = ref?.revision ?? 1; return <button className="video-secondary-button" type="button" key={`${id}-${revision}-${index}`} onClick={() => void videoApi.getFinaExportManifest({ id, revision }).then(setExportManifest).catch((error) => onMessage(error instanceof Error ? error.message : 'Export manifest readback failed.'))}>Read export {id}@{revision} · {String(item.output_sha256 ?? 'hash unavailable')}</button> })}</section> : null}
       <div className="video-asset-summary"><span>{projectAssets.length} project asset{projectAssets.length === 1 ? '' : 's'} linked to saved slides</span><span>{workflows.length} workflow{workflows.length === 1 ? '' : 's'} registered</span><span>Flash default · Full quality fallback · source lineage retained</span></div>
       {projectAssets.length ? <div className="video-asset-list">{projectAssets.slice(0, 5).map((asset) => <div className={`video-asset-row${previewAsset?.asset_id === asset.asset_id ? ' is-active' : ''}`} data-testid="video-asset-row" data-asset-hash={asset.content_hash ?? ''} data-asset-path={asset.relative_path ?? ''} key={`${asset.asset_id}-${asset.revision}`}><Film size={14} /><span className="min-w-0 flex-1"><strong>{asset.asset_id}</strong><small>{asset.asset_kind} · {asset.provider} · {asset.mime_type ?? 'unknown format'} · {formatDuration(asset.duration_ms)} · {asset.content_hash?.slice(0, 12) ?? 'no hash'}</small></span>{asset.relative_path ? <button type="button" className="video-secondary-button" onClick={() => setPreviewAsset(asset)} aria-label={`Preview asset ${asset.asset_id}`}>{previewAsset?.asset_id === asset.asset_id ? 'Previewing' : 'Preview'}</button> : <span className="video-chip">{asset.capability_state}</span>}</div>)}</div> : null}
-      <p className="video-footnote">All saved slides render in order and assemble into one MP4. {ttsReady && narrate ? 'Narration is synthesized locally per scene and fitted to each slide; the output manifest records the TTS workflow and audio timeline.' : 'This render is silent; the output manifest records capture mode and determinism.'}</p>
+      <p className="video-footnote">All saved slides render in order and assemble into one MP4. {ttsReady && narrate ? 'Narration is synthesized locally per scene and fitted to each slide; the output manifest records the registered cue, audio asset, TTS workflow, and audio timeline.' : 'This render is silent; the output manifest records capture mode and determinism.'}</p>
     </section> : episodesLoading ? <section className="video-card video-empty" role="status"><RefreshCw size={24} className="animate-spin" /><h2>Loading saved episodes…</h2><p>Checking this project for existing episode revisions and saved slides before offering a new episode.</p></section> : activeEpisodeId || episodeId ? <section className="video-card video-empty" role={hydrationFailed ? 'alert' : 'status'}><Clapperboard size={24} /><h2>{hydrating ? 'Loading persisted episode…' : 'Episode could not be loaded'}</h2><p>{hydrating ? 'Validating this episode and its retained evidence for the selected project.' : 'The persisted episode was not opened. Check the workspace message and reopen the episode; no replacement episode was created.'}</p></section> : <section className="video-card video-empty"><Clapperboard size={24} /><h2>Create the first episode revision</h2><p>This project has no saved episodes. This creates production metadata only; then link a retained event transcript before drafting candidate narration.</p><button className="video-primary-button" type="button" onClick={() => void createEpisode()} disabled={saving}>{saving ? 'Creating…' : 'Create episode'}</button></section>}
     <p className="video-status" role="status">{project.title} · source truth stays in NIP</p>
   </div>

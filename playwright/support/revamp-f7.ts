@@ -1,8 +1,7 @@
 // Shared Playwright stub for revamp F7 (NIP_DASHBOARD_REVAMP.md §e.2).
 //
-// The narrative + video UIs talk to two MCP sidecars over Streamable HTTP:
-//   - NIP:            /nip/mcp          (narrative ledger, theses, video records)
-//   - fina-scraper:   /fina-scraper/mcp (lake status, schedules, radar signals)
+// The narrative + video UIs use the unified fina-scraper MCP transport over
+// Streamable HTTP; its NIP-compatible tools remain on that same endpoint.
 //
 // In the browser both are same-origin Vite proxies; `page.route` intercepts
 // them before any network happens, so no sidecar, credential, or live call
@@ -282,7 +281,7 @@ function videoJob(jobId: string, status: string, outputManifest: Record<string, 
 export async function stubF7(page: Page): Promise<F7State> {
   const state = freshF7State()
 
-  await page.route('**/nip/mcp', async (route) => {
+  await page.route(/\/(?:nip|fina-scraper|riga)\/mcp(?:\?.*)?$/, async (route) => {
     const body = route.request().postDataJSON() as { id?: number; method?: string; params?: { name?: string; arguments?: Record<string, unknown> } }
     if (body.method === 'notifications/initialized') return route.fulfill({ status: 202, body: '' })
     let value: unknown = {}
@@ -379,8 +378,8 @@ export async function stubF7(page: Page): Promise<F7State> {
         case 'fina_video_timeline_build': value = { status: 'ready', timeline_ref: { id: 'timeline-f7-1', revision: 1 }, timeline_hash: 'abc123hashf7', summary: { video_clips: 8, audio_clips: 0, caption_tracks: 0, total_frames: 1920, duration_ms: 64000 }, findings: [] }; break
         case 'fina_video_qa_run': value = videoJob('qa-job-f7-1', 'queued', null); break
         case 'fina_video_qa_get': value = { decision: 'allow', executionState: 'complete', checkSummary: { passed: 12, warnings: 0, blockers: 0, notRun: 0 }, reportRef: { id: 'qa-report-f7-1', revision: 1 }, findings: [] }; break
-        case 'fina_video_export_profiles_list': value = { profiles: [{ id: 'mp4-h264-720p30-preview-v1', revision: 1 }] }; break
-        case 'fina_video_export_preflight': value = { authorized: true, timeline_ref: { id: 'timeline-f7-1', revision: 1 }, qa_report_ref: { id: 'qa-report-f7-1', revision: 1 }, export_profile_id: 'mp4-h264-720p30-preview-v1' }; break
+        case 'fina_video_export_profiles_list': value = [{ id: 'mp4-h264-720p30-preview-v1', revision: 1, purpose: 'preview' }]; break
+        case 'fina_video_export_preflight': value = { decision: 'allow', authorized: true, timeline_ref: { id: 'timeline-f7-1', revision: 1 }, qa_report_ref: { id: 'qa-report-f7-1', revision: 1 }, export_profile_id: 'mp4-h264-720p30-preview-v1' }; break
         case 'fina_video_export_start': value = { job: { job_id: 'export-job-f7-1' } }; break
         case 'fina_video_export_get': value = { manifestId: 'export-manifest-f7-1', manifest_id: 'export-manifest-f7-1' }; break
         default:
@@ -398,6 +397,8 @@ export async function stubF7(page: Page): Promise<F7State> {
   await page.route('**/fina-scraper/mcp', async (route) => {
     const body = route.request().postDataJSON() as { id?: number; method?: string; params?: { name?: string; arguments?: Record<string, unknown> } }
     if (body.method === 'notifications/initialized') return route.fulfill({ status: 202, body: '' })
+    const scraperTools = ['scrape_status', 'scrape_schedule', 'scrape_trigger', 'query_entities', 'query_sentiment_trend', 'query_novelty', 'query_claim_corroboration', 'query_claims', 'query_symbol_features', 'query_triage']
+    if (body.method === 'tools/call' && !scraperTools.includes(body.params?.name ?? '')) return route.fallback()
     let value: unknown = {}
     if (body.method === 'initialize') {
       value = { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'fina-scraper-f7', version: '0.1.0' } }

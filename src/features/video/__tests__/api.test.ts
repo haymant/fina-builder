@@ -95,3 +95,38 @@ describe('fina video producer MCP contracts', () => {
     expect(nip.callTool).toHaveBeenLastCalledWith('retry_video_job', { job_id: 'job-retry' })
   })
 })
+
+describe('Comfy Qwen3-TTS host and canonical cue contracts', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} })
+  })
+
+  it('checks readiness and generates narration only through the trusted Tauri bridge', async () => {
+    const status = { ready: true, provider: 'comfyui-qwen3-tts', model: 'Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice', voiceId: 'Ryan', detail: 'Ready' }
+    const artifact = { relativePath: 'audio/qwen3_tts/run/speech.flac', contentHash: 'abcd', sourceTextHash: 'sha256:1234', byteSize: 10, durationMs: 1250, sampleCount: 30000, sampleRate: 24000, channels: 1, provider: 'comfyui-qwen3-tts', workflowId: 'qwen3_tts_local', model: status.model, voiceId: 'Ryan', language: 'English', precision: 'fp32' }
+    vi.mocked(invoke).mockResolvedValueOnce(status).mockResolvedValueOnce(artifact)
+
+    await expect(videoApi.comfyTtsStatus()).resolves.toEqual(status)
+    await expect(videoApi.generateComfyTts('Saved scene script')).resolves.toEqual(artifact)
+    expect(invoke).toHaveBeenNthCalledWith(1, 'nip_comfy_tts_status')
+    expect(invoke).toHaveBeenNthCalledWith(2, 'nip_comfy_tts_generate', { text: 'Saved scene script' })
+  })
+
+  it('uses exact persisted scene and canonical cue tool arguments for registration and readback', async () => {
+    const scene = { scene_id: 'scene-1', storyboard_id: 'story-1', revision: 2, ordinal: 0, purpose: 'Hook', narration_text: 'Persisted narration', visual_intent: null, duration_ms: 5000, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' }
+    const cue = { cue_id: 'cue-1', revision: 1, project_id: 'project-1', project_revision: 1, episode_id: 'episode-1', episode_revision: 1, storyboard_id: 'story-1', storyboard_revision: 1, scene_id: 'scene-1', scene_revision: 2, asset_id: 'audio-1', asset_revision: 1, source_text: 'Persisted narration', source_text_hash: 'sha256:1234', voice_id: 'Ryan', provider: 'comfyui-qwen3-tts', production_metadata: { workflow_id: 'qwen3_tts_local', model: 'Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice' }, duration_ms: 1250, sample_count: 30000, sample_rate: 24000, channels: 1, evidence: [], created_at: '2026-01-01T00:00:00Z' }
+    vi.mocked(nip.callTool).mockResolvedValue({})
+
+    await videoApi.getScene('scene-1')
+    expect(nip.callTool).toHaveBeenLastCalledWith('get_video_scene', { scene_id: 'scene-1' })
+    await videoApi.registerAudioCue(cue)
+    expect(nip.callTool).toHaveBeenLastCalledWith('register_video_audio_cue', { cue })
+    vi.mocked(nip.callTool).mockResolvedValueOnce(cue)
+    await videoApi.getAudioCue('cue-1', 1)
+    expect(nip.callTool).toHaveBeenLastCalledWith('get_video_audio_cue', { cue_id: 'cue-1', revision: 1 })
+    await videoApi.listAudioCues('story-1', 1, 200)
+    expect(nip.callTool).toHaveBeenLastCalledWith('list_video_audio_cues', { storyboard_id: 'story-1', storyboard_revision: 1, limit: 200 })
+    expect(scene.narration_text).toBe('Persisted narration')
+  })
+})

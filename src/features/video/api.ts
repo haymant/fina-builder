@@ -2,7 +2,7 @@ import { convertFileSrc, invoke } from '@tauri-apps/api/core'
 import { nip } from '../../api/nipTransport'
 import { toSnakeKeys } from '../../api/keyCase'
 import type { NipBacktestEvidence, NipThesis, NipTranscript } from '../narrative/types'
-import type { VideoAsset, VideoAssetLineage, VideoCapabilities, VideoEpisode, VideoEvidenceRef, VideoExportManifest, VideoJob, VideoNarrative, VideoProject, VideoProjectDeleteResult, VideoQaReport, VideoScene, VideoShot, VideoSourceEvent, VideoStoryboard, VideoTimeline, VideoVisualSpec, VideoWorkflow } from './types'
+import type { VideoAsset, VideoAssetLineage, VideoAudioCueRecord, VideoCapabilities, VideoEpisode, VideoEvidenceRef, VideoExportManifest, VideoJob, VideoNarrative, VideoProject, VideoProjectDeleteResult, VideoQaReport, VideoScene, VideoShot, VideoSourceEvent, VideoStoryboard, VideoTimeline, VideoVisualSpec, VideoWorkflow } from './types'
 
 /** The installed preview profile (revamp §d.1 steps 5–6; video_edl.rs PREVIEW_PROFILE_ID). */
 export const VIDEO_PREVIEW_PROFILE_ID = 'mp4-h264-720p30-preview-v1'
@@ -14,6 +14,31 @@ export interface VideoTimelineBuildResult {
   timeline_hash?: string | null
   summary?: { video_clips: number; audio_clips: number; caption_tracks: number; total_frames: number; duration_ms: number } | null
   findings: Array<{ code: string; severity: string; message: string; subject_ref?: { kind: string; id: string } | null; remediation?: string | null }>
+}
+
+export interface ComfyTtsStatus {
+  ready: boolean
+  provider: string
+  model: string
+  voiceId: string
+  detail: string
+}
+
+export interface ComfyTtsArtifact {
+  relativePath: string
+  contentHash: string
+  sourceTextHash: string
+  byteSize: number
+  durationMs: number
+  sampleCount: number
+  sampleRate: number
+  channels: number
+  provider: string
+  workflowId: string
+  model: string
+  voiceId: string
+  language: string
+  precision: string
 }
 
 export interface VideoTimelineEdl {
@@ -99,6 +124,16 @@ export const videoApi = {
     const path = await invoke<string>('nip_media_file', { relativePath })
     return convertFileSrc(path)
   },
+  comfyTtsStatus: async (): Promise<ComfyTtsStatus> => {
+    if (!isDesktopRuntime()) {
+      return { ready: false, provider: 'comfyui-qwen3-tts', model: 'Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice', voiceId: 'Ryan', detail: 'Narration requires the trusted desktop ComfyUI bridge.' }
+    }
+    return invoke<ComfyTtsStatus>('nip_comfy_tts_status')
+  },
+  generateComfyTts: (text: string): Promise<ComfyTtsArtifact> => {
+    if (!isDesktopRuntime()) return Promise.reject(new Error('Narration requires the trusted desktop ComfyUI bridge.'))
+    return invoke<ComfyTtsArtifact>('nip_comfy_tts_generate', { text })
+  },
   linkEvidence: (episodeId: string, episodeRevision: number, evidence: VideoEvidenceRef) => nip.callTool('link_video_evidence', { episode_id: episodeId, episode_revision: episodeRevision, evidence }).then((value) => fromTransport<Record<string, unknown>>(value)),
   listEvidence: (episodeId: string, episodeRevision: number) => nip.callTool('list_video_evidence', { episode_id: episodeId, episode_revision: episodeRevision }).then((value) => fromTransport<VideoEvidenceRef[]>(value)),
   saveNarrative: (narrative: VideoNarrative) => nip.callTool('save_video_narrative', { narrative }).then((value) => fromTransport<VideoNarrative>(value)),
@@ -106,10 +141,15 @@ export const videoApi = {
   listNarratives: (episodeId: string, limit = 50) => nip.callTool('list_video_narratives', { episode_id: episodeId, limit }).then((value) => fromTransport<VideoNarrative[]>(value)),
   saveStoryboard: (storyboard: VideoStoryboard) => nip.callTool('save_video_storyboard', { storyboard }).then((value) => fromTransport<VideoStoryboard>(value)),
   saveScene: (scene: VideoScene) => nip.callTool('save_video_scene', { scene }).then((value) => fromTransport<VideoScene>(value)),
+  getScene: (sceneId: string) => nip.callTool('get_video_scene', { scene_id: sceneId }).then((value) => fromTransport<VideoScene>(value)),
   saveShot: (shot: VideoShot) => nip.callTool('save_video_shot', { shot }).then((value) => fromTransport<VideoShot>(value)),
+  registerAsset: (asset: VideoAsset) => nip.callTool('register_video_asset', { asset }).then((value) => fromTransport<VideoAsset>(value)),
   listAssets: (limit = 50) => nip.callTool('list_video_assets', { limit }).then((value) => fromTransport<VideoAsset[]>(value)),
   linkAssetLineage: (lineage: VideoAssetLineage) => nip.callTool('link_video_asset_lineage', { lineage }).then((value) => fromTransport<VideoAssetLineage>(value)),
   listAssetLineage: (assetId: string, assetRevision: number) => nip.callTool('list_video_asset_lineage', { asset_id: assetId, asset_revision: assetRevision }).then((value) => fromTransport<VideoAssetLineage[]>(value)),
+  registerAudioCue: (cue: VideoAudioCueRecord) => nip.callTool('register_video_audio_cue', { cue }).then((value) => fromTransport<VideoAudioCueRecord>(value)),
+  getAudioCue: (cueId: string, revision: number) => nip.callTool('get_video_audio_cue', { cue_id: cueId, revision }).then((value) => fromTransport<VideoAudioCueRecord>(value)),
+  listAudioCues: (storyboardId: string, storyboardRevision: number, limit = 200) => nip.callTool('list_video_audio_cues', { storyboard_id: storyboardId, storyboard_revision: storyboardRevision, limit }).then((value) => fromTransport<VideoAudioCueRecord[]>(value)),
   listWorkflows: () => nip.callTool('list_video_workflows').then((value) => fromTransport<VideoWorkflow[]>(value)),
   saveVisualSpec: (spec: VideoVisualSpec) => nip.callTool('save_video_visual_spec', { spec }).then((value) => fromTransport<VideoVisualSpec>(value)),
   getVisualSpec: (specId: string, revision: number) => nip.callTool('get_video_visual_spec', { spec_id: specId, revision }).then((value) => fromTransport<VideoVisualSpec>(value)),

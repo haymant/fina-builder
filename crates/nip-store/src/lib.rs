@@ -6263,6 +6263,33 @@ impl Store {
             .collect()
     }
 
+    /// Read the persisted cue revisions attached to one exact scene revision.
+    /// This is a metadata lookup only; rendering providers remain host-owned.
+    pub fn video_audio_cues_for_scene(
+        &self,
+        scene_id: &str,
+        scene_revision: u32,
+        limit: u32,
+    ) -> Result<Vec<VideoAudioCue>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT cue_id, revision FROM video_audio_cues
+             WHERE scene_id=? AND scene_revision=?
+             ORDER BY cue_id, revision DESC LIMIT ?",
+        )?;
+        let refs = statement
+            .query_map(
+                params![scene_id, scene_revision as i32, limit.clamp(1, 500) as i32],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i32>(1)?.max(0) as u32)),
+            )?
+            .collect::<duckdb::Result<Vec<_>>>()?;
+        refs.into_iter()
+            .map(|(id, revision)| {
+                self.video_audio_cue(&id, revision)?
+                    .ok_or(StoreError::InvalidVideoRecord)
+            })
+            .collect()
+    }
+
     /// Resolve exact EDL parent ownership and selected input inventory from canonical DB rows.
     // Pre-existing (committed 2026-11-19): eight parameters are the EDL
     // selection set; allow it so the workspace clippy gate can run.
@@ -7796,7 +7823,7 @@ fn validate_video_evidence(
                     Ok((
                         row.get::<_, Option<String>>(0)?,
                         row.get::<_, Option<String>>(1)?,
-                        row.get::<_, Option<i32>>(2)?,
+                        row.get::<_, Option<String>>(2)?,
                         row.get::<_, Option<i32>>(3)?,
                         row.get::<_, Option<i32>>(4)?,
                     ))
