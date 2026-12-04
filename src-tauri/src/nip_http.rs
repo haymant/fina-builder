@@ -23,7 +23,7 @@ use std::{
 
 use serde::Serialize;
 use serde_json::{json, Value};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use crate::{
     mcp::{McpCallResult, McpTool},
@@ -720,44 +720,62 @@ impl NipServiceState {
     }
 }
 
-/// The data directory owned by the single NIP engine for this host run.
-fn nip_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    crate::mcp_commands::resolve_nip_lake_dir(app).map(|lake| lake.join("_nip"))
+fn default_nip_media_root(lake_dir: &Path) -> PathBuf {
+    lake_dir.join("media")
 }
-
-/// Resolve a managed media file for the webview's asset protocol.
-///
-/// Only files beneath `<NIP_DATA_DIR>/media` are returned. Absolute paths,
-/// parent traversal and symlinks that escape the media root are rejected; the
-/// command never exposes the rest of the filesystem.
-#[tauri::command]
-pub fn nip_media_file(app: AppHandle, relative_path: String) -> Result<String, String> {
-    let root = nip_data_dir(&app)?.join("media");
-    let root = root
+fn configured_nip_media_root(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Some(root) = std::env::var_os("NIP_MEDIA_DIR").filter(|value| !value.is_empty()) {
+        return Ok(PathBuf::from(root));
+    }
+    if let Some((_, root)) = crate::mcp_commands::engine_env(app)
+        .into_iter()
+        .find(|(key, value)| key == "NIP_MEDIA_DIR" && !value.trim().is_empty())
+    {
+        return Ok(PathBuf::from(root));
+    }
+    Ok(default_nip_media_root(
+        &crate::mcp_commands::resolve_nip_lake_dir(app)?,
+    ))
+}
+fn resolve_managed_media_file(root: &Path, relative_path: &str) -> Result<PathBuf, String> {
+    let trimmed = relative_path.trim();
+    let relative = Path::new(trimmed);
+    if trimmed.is_empty()
+        || trimmed.contains(['\\', ':', '\0'])
+        || relative.is_absolute()
+        || !relative
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+    {
+        return Err(
+            "Media path must be a safe relative path inside the managed media directory".to_owned(),
+        );
+    }
+    let canonical_root = root
         .canonicalize()
         .map_err(|_| "NIP media directory is not available".to_owned())?;
-    let trimmed = relative_path.trim();
-    if trimmed.is_empty() {
-        return Err("A media relative path is required".to_owned());
-    }
-    let relative = Path::new(trimmed);
-    if relative.is_absolute()
-        || relative
-            .components()
-            .any(|component| !matches!(component, Component::Normal(_) | Component::CurDir))
-    {
-        return Err("Media path must stay inside the managed media directory".to_owned());
-    }
-    let canonical = root
+    let canonical = canonical_root
         .join(relative)
         .canonicalize()
-        .map_err(|_| "Media file was not found".to_owned())?;
-    if !canonical.starts_with(&root) {
-        return Err("Media path escaped the managed media directory".to_owned());
+        .map_err(|_| "Media file was not found under the managed media directory".to_owned())?;
+    if !canonical.starts_with(&canonical_root) || !canonical.is_file() {
+        return Err("Media path is not a file inside the managed media directory".to_owned());
     }
-    if !canonical.is_file() {
-        return Err("Media path is not a file".to_owned());
-    }
+    Ok(canonical)
+}
+/// Resolve a managed media file for the webview's asset protocol.
+///
+/// Only files beneath the trusted `NIP_MEDIA_DIR` (or `<NIP_LAKE_DIR>/media`
+/// fallback) are returned. The exact validated file is dynamically added to
+/// the asset-protocol scope; absolute paths, traversal and escaping symlinks
+/// are rejected, and the command never exposes the rest of the filesystem.
+#[tauri::command]
+pub fn nip_media_file(app: AppHandle, relative_path: String) -> Result<String, String> {
+    let root = configured_nip_media_root(&app)?;
+    let canonical = resolve_managed_media_file(&root, &relative_path)?;
+    app.asset_protocol_scope()
+        .allow_file(&canonical)
+        .map_err(|_| "Could not authorize the managed media file for playback".to_owned())?;
     Ok(canonical.to_string_lossy().into_owned())
 }
 
@@ -1073,6 +1091,40 @@ fn wait_until_ready(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_media_resolution_is_contained_and_canonical() {
+        let lake_dir =
+            std::env::temp_dir().join(format!("nip-media-test-{}", uuid::Uuid::new_v4()));
+        let root = default_nip_media_root(&lake_dir);
+        let linkzag_dir = root.join("video/linkzag/job");
+        let outside = lake_dir.with_extension("outside.mp4");
+        std::fs::create_dir_all(&linkzag_dir).unwrap();
+        std::fs::write(linkzag_dir.join("render.mp4"), b"fixture-mp4").unwrap();
+        std::fs::write(&outside, b"outside").unwrap();
+
+        assert_eq!(root, lake_dir.join("media"));
+        let resolved = resolve_managed_media_file(&root, "video/linkzag/job/render.mp4").unwrap();
+        assert_eq!(
+            resolved,
+            linkzag_dir.join("render.mp4").canonicalize().unwrap()
+        );
+        assert!(resolve_managed_media_file(&root, "../outside.mp4").is_err());
+        assert!(
+            resolve_managed_media_file(&root, "video/../video/linkzag/job/render.mp4").is_err()
+        );
+        assert!(resolve_managed_media_file(&root, "video\\linkzag\\job\\render.mp4").is_err());
+        assert!(resolve_managed_media_file(&root, "video/linkzag/job/missing.mp4").is_err());
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, linkzag_dir.join("escape.mp4")).unwrap();
+            assert!(resolve_managed_media_file(&root, "video/linkzag/job/escape.mp4").is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&lake_dir);
+        let _ = std::fs::remove_file(&outside);
+    }
 
     #[test]
     fn request_ids_are_reserved_without_holding_the_session_lock_for_io() {

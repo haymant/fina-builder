@@ -32,6 +32,15 @@ const formatDuration = (milliseconds: number | null | undefined) => {
   const seconds = totalSeconds % 60
   return minutes ? `${minutes}m ${seconds.toString().padStart(2, '0')}s` : `${seconds}s`
 }
+const mediaResolutionError = (error: unknown): string => {
+  if (typeof error === 'string' && error.trim()) return error
+  if (error instanceof Error && error.message.trim()) return error.message
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    const message = (error as { message?: unknown }).message
+    if (typeof message === 'string' && message.trim()) return message
+  }
+  return 'The rendered MP4 could not be resolved.'
+}
 const blankProject = (): VideoProject => ({ project_id: id('project'), revision: 1, title: '', language: 'en', target_platform: 'youtube', target_duration_ms: 90_000, audience: '', style_profile: 'evidence_first', status: 'draft', created_at: now(), updated_at: now() })
 
 export function VideoWorkspace({ view, projectId, episodeId, claimId, thesisId, transcriptId, onNavigate }: { view: VideoView; projectId?: string; episodeId?: string; claimId?: string; thesisId?: string; transcriptId?: string; onNavigate: (view: VideoView, projectId?: string) => void }) {
@@ -146,7 +155,9 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
   const [workflows, setWorkflows] = useState<VideoWorkflow[]>([])
   const [rendering, setRendering] = useState(false)
   const [captureMode, setCaptureMode] = useState<'flash' | 'full'>('flash')
-  const [narrate, setNarrate] = useState(true)
+  // Silent is the honest default until the host explicitly reports a working TTS engine.
+  // The checkbox is disabled when unavailable, so its state must not start as a hidden narration request.
+  const [narrate, setNarrate] = useState(false)
   const [activeJob, setActiveJob] = useState<VideoJob | null>(null)
   const [jobNotice, setJobNotice] = useState<string | null>(null)
   const [episodes, setEpisodes] = useState<VideoEpisode[]>([])
@@ -172,6 +183,12 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
   const [qaReport, setQaReport] = useState<Record<string, unknown> | null>(null)
   const [qaRunning, setQaRunning] = useState(false)
   const [timelineResult, setTimelineResult] = useState<VideoTimelineBuildResult | null>(null)
+  const [timelineHistory, setTimelineHistory] = useState<import('../api').VideoTimelineEdl[]>([])
+  const [exportHistory, setExportHistory] = useState<Record<string, unknown>[]>([])
+  const [qaReportRef, setQaReportRef] = useState<{ id: string; revision: number } | null>(null)
+  const [preflightKey, setPreflightKey] = useState<string | null>(null)
+  const [producerAsset, setProducerAsset] = useState<VideoAsset | null>(null)
+  const [producerAssetUrl, setProducerAssetUrl] = useState<string | null>(null)
   const [timelineBuilding, setTimelineBuilding] = useState(false)
   const [exportProfiles, setExportProfiles] = useState<VideoExportProfile[]>([])
   const [exportProfileId, setExportProfileId] = useState('')
@@ -217,6 +234,9 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
     setQaReport(null)
     setTimelineResult(null)
     setPreflight(null)
+    setPreflightKey(null)
+    setQaReportRef(null)
+    setProducerAsset(null)
     setExportManifest(null)
     setPublishReceipt(null)
   }, [activeEpisodeId])
@@ -294,11 +314,15 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
         else setPreviewError('Inline preview requires the desktop app; the MP4 is still recorded in the asset ledger.')
       })
       .catch((error) => {
-        if (!cancelled) setPreviewError(error instanceof Error ? error.message : 'The rendered MP4 could not be resolved.')
+        if (!cancelled) setPreviewError(mediaResolutionError(error))
       })
     return () => { cancelled = true }
   }, [previewAsset])
 
+  useEffect(() => {
+    if (!producerAsset?.relative_path) { setProducerAssetUrl(null); return }
+    void videoApi.mediaUrl(producerAsset.relative_path).then(setProducerAssetUrl).catch(() => setProducerAssetUrl(null))
+  }, [producerAsset])
   useEffect(() => {
     void videoApi.listWorkflows().then(setWorkflows).catch(() => undefined)
   }, [])
@@ -453,11 +477,25 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
         if (persistedEpisode.project_id !== project.project_id) {
           throw new Error('The requested episode does not belong to the selected project.')
         }
-        const [persistedEvidence, savedSpecs, renderedAssets] = await Promise.all([
+        const [persistedEvidence, savedSpecs, initialAssets] = await Promise.all([
           videoApi.listEvidence(persistedEpisode.episode_id, persistedEpisode.revision),
           videoApi.listEpisodeVisualSpecs(project.project_id, persistedEpisode.episode_id),
           videoApi.listProjectAssets(project.project_id, persistedEpisode.episode_id),
         ])
+        let renderedAssets = initialAssets
+        let recoveredJob: VideoJob | null = null
+        if (!renderedAssets.some((asset) => asset.asset_kind === 'video' && asset.relative_path) && savedSpecs.length) {
+          const specKeys = new Set(savedSpecs.map((spec) => `${spec.spec_id}@${spec.revision}`))
+          const jobs = await videoApi.listJobs(100)
+          const priorRender = jobs.find((job) => job.operation === 'video.render.linkzag' && job.status === 'succeeded'
+            && Array.isArray(job.resource_estimate?.visual_specs)
+            && (job.resource_estimate.visual_specs as Array<{ spec_id?: unknown; revision?: unknown }>).some((ref) =>
+              typeof ref.spec_id === 'string' && typeof ref.revision === 'number' && specKeys.has(`${ref.spec_id}@${ref.revision}`)))
+          if (priorRender) {
+            recoveredJob = await videoApi.getJob(priorRender.job_id)
+            renderedAssets = await videoApi.listProjectAssets(project.project_id, persistedEpisode.episode_id)
+          }
+        }
         const firstEventRef = persistedEvidence.find((ref) => ref.evidence_kind === 'event')
         const canonicalEvent = firstEventRef ? await videoApi.getEvent(firstEventRef.evidence_id) : null
         if (firstEventRef && canonicalEvent?.event_id !== firstEventRef.evidence_id) {
@@ -474,7 +512,15 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
         setSourceEvent(canonicalEvent)
         setPersistedSpecs(savedSpecs)
         setProjectAssets(renderedAssets)
-        setPreviewAsset((current) => current ?? renderedAssets.find((asset) => asset.asset_kind === 'commentary_video' && asset.relative_path) ?? null)
+        if (recoveredJob) {
+          setActiveJob(recoveredJob)
+          setJobNotice(recoveredJob.output_manifest?.asset
+            ? `Recovered rendered MP4 from succeeded job ${recoveredJob.job_id}.`
+            : typeof recoveredJob.output_manifest?.asset_registration_error === 'string'
+              ? `Render succeeded, but the saved MP4 could not be restored: ${recoveredJob.output_manifest.asset_registration_error}`
+              : null)
+        }
+        setPreviewAsset((current) => current ?? renderedAssets.find((asset) => asset.asset_kind === 'video' && asset.relative_path) ?? null)
         setHydrating(false)
         onMessage(null)
       } catch (error) {
@@ -593,6 +639,13 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
       setJobNotice(`Video job ${current.job_id} was cancelled. The attempt remains inspectable.`)
     } else if (current.status === 'failed') {
       setJobNotice(current.safe_error_message ?? `Video job ${current.job_id} failed.`)
+    } else if (current.status === 'succeeded') {
+      const reason = current.output_manifest?.asset_registration_error
+      const message = typeof reason === 'string'
+        ? `Render completed, but its MP4 could not be registered for preview: ${reason}`
+        : `Render job ${current.job_id} succeeded, but no registered MP4 asset was returned. Refresh the workspace or retry after checking the media file.`
+      setJobNotice(message)
+      onMessage(message)
     } else {
       setJobNotice(`Video job ${current.job_id} remains ${current.status}; reopen the workspace to inspect it.`)
     }
@@ -602,6 +655,12 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
     const visualSpecs = storyboard?.slides.map((slide) => ({ spec_id: slide.visual_spec.spec_id, revision: slide.visual_spec.revision }))
       ?? persistedSpecs.map((spec) => ({ spec_id: spec.spec_id, revision: spec.revision }))
     if (!visualSpecs.length) { onMessage('Build and save the slides storyboard before rendering.'); return }
+    if (narrate && capabilities?.tts !== 'ready') {
+      const reason = capabilities?.tts_reason || capabilities?.tts_detail?.blockers?.[0] || 'local Qwen3-TTS is not ready'
+      setJobNotice(`Narrated render blocked: ${reason}. No silent fallback was started.`)
+      onMessage(`Narrated render blocked: ${reason}.`)
+      return
+    }
     // Step 4 (§d.1): before rendering, read back every pinned VisualSpec
     // and confirm its event refs match the verified receipt event IDs and
     // its backtest refs match recorded backtest_ids.
@@ -616,7 +675,7 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
     }
     setRendering(true)
     setJobNotice(null)
-    const shouldNarrate = narrate && capabilities?.tts === 'ready'
+    const shouldNarrate = narrate
     try {
       const result = await videoApi.renderLinkZag(visualSpecs, captureMode, shouldNarrate)
       onMessage(`Video job ${result.job_id} queued for all ${visualSpecs.length} saved slides in ${captureMode} mode${shouldNarrate ? ' with local Qwen3-TTS narration' : ' (silent)'}.`)
@@ -676,6 +735,11 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
         request_id: id('timeline-request'),
       })
       setTimelineResult(result)
+      if (result.timeline_ref) {
+        const persisted = await videoApi.getTimelineEdl(result.timeline_ref)
+        if (persisted.build_status !== 'ready') throw new Error(`Persisted timeline ${persisted.timeline_id}@${persisted.revision} is ${persisted.build_status}; QA/export disabled.`)
+        setTimelineHistory(await videoApi.listTimelineEdls({ id: project.project_id, revision: project.revision }, 50))
+      }
       onMessage(result.status === 'ready'
         ? `Timeline ready · ${result.timeline_ref?.id ?? 'unknown'} · hash ${result.timeline_hash?.slice(0, 12) ?? 'unknown'} · ${result.summary?.video_clips ?? 0} clips.`
         : `Timeline build ${result.status}: ${result.findings.map((finding) => `${finding.code}: ${finding.message}`).join(' ')}`)
@@ -700,11 +764,13 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
       }
       if (current.status !== 'succeeded') throw new Error(current.safe_error_message ?? `QA job ${job.job_id} ended ${current.status}.`)
       const manifest = current.output_manifest as { report_ref?: { id: string; revision: number } } | null
-      const reportId = manifest?.report_ref?.id
-      if (!reportId) throw new Error('QA job succeeded but returned no report ref.')
-      const report = await videoApi.getQaReportByRef(reportId)
+      const reportRef = manifest?.report_ref
+      if (!reportRef || typeof reportRef.id !== 'string' || typeof reportRef.revision !== 'number') throw new Error('QA job succeeded but returned no exact report ref.')
+      const report = await videoApi.getQaReportByRef(reportRef)
+      setQaReportRef(reportRef)
       setQaReport(report)
-      onMessage(`QA report ${reportId}: decision ${String(report.decision ?? 'unknown')}, execution ${String(report.executionState ?? 'unknown')}.`)
+      setPreflight(null); setPreflightKey(null)
+      onMessage(`QA report ${reportRef.id}@${reportRef.revision}: decision ${String(report.decision ?? 'unknown')}, execution ${String(report.executionState ?? 'unknown')}.`)
     } catch (error) {
       onMessage(error instanceof Error ? error.message : 'QA run failed.')
     } finally {
@@ -714,7 +780,7 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
 
   const loadExportProfiles = async () => {
     try {
-      const { profiles } = await videoApi.listExportProfiles()
+      const profiles = await videoApi.listExportProfiles('preview')
       setExportProfiles(profiles)
       if (profiles.length && !exportProfileId) setExportProfileId(profiles[0].id)
       if (!profiles.length) onMessage('No installed export profile is available for preview export.')
@@ -723,21 +789,22 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
     }
   }
 
-  const qaReportId = typeof qaReport?.reportRef === 'object' && qaReport.reportRef !== null
-    ? String((qaReport.reportRef as { id?: unknown }).id ?? '')
-    : ''
+  const qaReportId = qaReportRef?.id ?? ''
+  const exportInputsKey = JSON.stringify({ timeline: timelineResult?.timeline_ref, qa: qaReportRef, profile: exportProfileId })
+  const preflightAuthorizes = preflightKey === exportInputsKey && ['allow', 'allow_with_warnings'].includes(String(preflight?.decision ?? ''))
 
   /** Step 6 (§d.1): preflight, then start the profile-gated export. */
   const runExportPreflight = async () => {
     const ref = timelineResult?.timeline_ref
-    if (!ref || !qaReportId || !exportProfileId) { onMessage('Timeline, QA report, and export profile are all required before preflight.'); return }
+    if (!ref || !qaReportId || !qaReportRef || !exportProfileId) { onMessage('Timeline, QA report, and export profile are all required before preflight.'); return }
     setExportBusy(true)
     try {
-      const result = await videoApi.exportPreflight(ref.id, ref.revision, qaReportId, exportProfileId)
+      const result = await videoApi.exportPreflight(ref, qaReportRef!, exportProfileId)
       setPreflight(result)
+      setPreflightKey(exportInputsKey)
       onMessage('Export preflight complete; see the export section for the authorization result.')
     } catch (error) {
-      setPreflight(null)
+      setPreflight(null); setPreflightKey(null)
       onMessage(error instanceof Error ? error.message : 'Export preflight failed.')
     } finally {
       setExportBusy(false)
@@ -746,10 +813,11 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
 
   const startExport = async () => {
     const ref = timelineResult?.timeline_ref
-    if (!ref || !qaReportId || !exportProfileId) { onMessage('Timeline, QA report, and export profile are all required before export.'); return }
+    if (!ref || !qaReportRef || !exportProfileId) { onMessage('Timeline, exact QA report revision, and export profile are required before export.'); return }
+    if (!preflightAuthorizes) { onMessage('Run an authorizing preflight for the current timeline, QA revision, and profile before export.'); return }
     setExportBusy(true)
     try {
-      const result = await videoApi.exportStart(ref.id, ref.revision, qaReportId, exportProfileId, id('export-request'))
+      const result = await videoApi.exportStart(ref, qaReportRef, exportProfileId, id('export-request'))
       const job = result.job as { jobId?: unknown; job_id?: unknown } | undefined
       const jobId = String(job?.jobId ?? job?.job_id ?? '')
       if (!jobId) throw new Error('Export start returned no job handle.')
@@ -759,11 +827,18 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
         current = await videoApi.getJob(jobId)
       }
       if (current.status !== 'succeeded') throw new Error(current.safe_error_message ?? `Export job ${jobId} ended ${current.status}.`)
-      const manifest = current.output_manifest as { manifest_ref?: { id: string }; manifest_id?: string } | null
-      const manifestId = manifest?.manifest_ref?.id ?? manifest?.manifest_id
-      if (manifestId) {
-        setExportManifest(await videoApi.getExportManifestV1(manifestId))
-        onMessage(`Export manifest ${manifestId} read back and verified.`)
+      const jobManifest = current.output_manifest as { manifest_ref?: { id: string; revision: number }; manifest_id?: string } | null
+      const manifestRef = jobManifest?.manifest_ref ?? (jobManifest?.manifest_id ? { id: jobManifest.manifest_id, revision: 1 } : null)
+      if (manifestRef) {
+        const manifest = await videoApi.getFinaExportManifest(manifestRef)
+        setExportManifest(manifest)
+        const assetRef = manifest.output_asset_ref as { id?: string; revision?: number } | undefined
+        const assets = await videoApi.listProjectAssets(project.project_id, episode?.episode_id, 100)
+        const output = assets.find((asset) => asset.asset_id === assetRef?.id && asset.revision === assetRef?.revision)
+        if (output) setProducerAsset(output)
+        const history = await videoApi.listExportHistory({ id: project.project_id, revision: project.revision }, 50)
+        setExportHistory(history)
+        onMessage(`Export manifest ${manifestRef.id}@${manifestRef.revision} read back and history refreshed.`)
       } else {
         setExportManifest(current.output_manifest ?? {})
         onMessage('Export job succeeded; the producer manifest ref was not in the job output, so the raw job manifest is shown instead.')
@@ -965,7 +1040,7 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
         <p>Preflight is read-only; export starts only when preflight authorizes it, against the exact timeline and evaluator QA refs and the installed preview profile.</p>
         <div className="video-inline-actions">
           <button className="video-secondary-button" type="button" data-testid="export-profiles-button" onClick={() => void loadExportProfiles()} disabled={exportBusy}>Discover export profiles</button>
-          {exportProfiles.length ? <label className="video-episode-select">Export profile<select aria-label="Export profile" data-testid="export-profile-select" value={exportProfileId} onChange={(event) => setExportProfileId(event.target.value)}>{exportProfiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.id}</option>)}</select></label> : null}
+          {exportProfiles.length ? <label className="video-episode-select">Export profile<select aria-label="Export profile" data-testid="export-profile-select" value={exportProfileId} onChange={(event) => { setExportProfileId(event.target.value); setPreflight(null); setPreflightKey(null) }}>{exportProfiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.id}</option>)}</select></label> : null}
           <button className="video-secondary-button" type="button" data-testid="export-preflight-button" onClick={() => void runExportPreflight()} disabled={exportBusy || !timelineResult || !qaReportId || !exportProfileId}>{exportBusy ? 'Working…' : 'Run preflight'}</button>
           <button className="video-primary-button" type="button" data-testid="export-start-button" onClick={() => void startExport()} disabled={exportBusy || !timelineResult || !qaReportId || !exportProfileId || !preflight}>{exportBusy ? 'Exporting…' : 'Start export'}</button>
         </div>
@@ -1002,6 +1077,8 @@ function EpisodeWorkspace({ project, capabilities, episodeId, claimId, thesisId,
           </div>
         </> : <div className="video-preview-empty"><VideoIcon size={22} /><p>No rendered MP4 for this episode yet. Render the saved slides and the result appears here — playable, with its hash and stored lineage.</p></div>}
       </section>
+      {producerAsset ? <section className="video-preview-panel" data-testid="video-producer-export" aria-label="Final producer export"><div className="video-card-head"><div><p className="eyebrow">Profile-gated producer output</p><h2>Final exported MP4</h2></div><span className="video-chip video-chip-strong">distinct from LinkZag render</span></div><p>Export manifest {String(exportManifest?.manifestId ?? exportManifest?.manifest_id ?? 'verified')} · asset {producerAsset.asset_id}@{producerAsset.revision} · SHA-256 {producerAsset.content_hash ?? 'not recorded'}</p>{producerAsset.relative_path ? <>{producerAssetUrl ? <video controls playsInline preload="metadata" src={producerAssetUrl} /> : <p role="status">Export is verified; resolving playback through the desktop host media bridge.</p>}<a className="video-secondary-button" href={producerAssetUrl ?? undefined} download={`${producerAsset.asset_id}.mp4`}>Save exported MP4</a></> : <p role="status">Export is verified in the asset ledger; playback requires the desktop host media bridge.</p>}</section> : null}
+      {timelineHistory.length || exportHistory.length ? <section className="video-card" data-testid="video-production-history"><h2>Persisted production history</h2><p>{timelineHistory.length} EDL revision(s) · {exportHistory.length} producer export(s)</p>{timelineHistory.map((item) => <button className="video-secondary-button" type="button" key={`${item.timeline_id}-${item.revision}`} onClick={() => void videoApi.getTimelineEdl({ id: item.timeline_id, revision: item.revision }).then((edl) => onMessage(`Read persisted EDL ${edl.timeline_id}@${edl.revision} · ${edl.build_status} · ${edl.timeline_hash}`)).catch((error) => onMessage(error instanceof Error ? error.message : 'Timeline readback failed.'))}>Read EDL {item.timeline_id}@{item.revision}</button>)}{exportHistory.map((item, index) => { const ref = item.manifest_ref as { id?: string; revision?: number } | undefined; const id = ref?.id ?? String(item.manifest_id ?? ''); const revision = ref?.revision ?? 1; return <button className="video-secondary-button" type="button" key={`${id}-${revision}-${index}`} onClick={() => void videoApi.getFinaExportManifest({ id, revision }).then(setExportManifest).catch((error) => onMessage(error instanceof Error ? error.message : 'Export manifest readback failed.'))}>Read export {id}@{revision} · {String(item.output_sha256 ?? 'hash unavailable')}</button> })}</section> : null}
       <div className="video-asset-summary"><span>{projectAssets.length} project asset{projectAssets.length === 1 ? '' : 's'} linked to saved slides</span><span>{workflows.length} workflow{workflows.length === 1 ? '' : 's'} registered</span><span>Flash default · Full quality fallback · source lineage retained</span></div>
       {projectAssets.length ? <div className="video-asset-list">{projectAssets.slice(0, 5).map((asset) => <div className={`video-asset-row${previewAsset?.asset_id === asset.asset_id ? ' is-active' : ''}`} data-testid="video-asset-row" data-asset-hash={asset.content_hash ?? ''} data-asset-path={asset.relative_path ?? ''} key={`${asset.asset_id}-${asset.revision}`}><Film size={14} /><span className="min-w-0 flex-1"><strong>{asset.asset_id}</strong><small>{asset.asset_kind} · {asset.provider} · {asset.mime_type ?? 'unknown format'} · {formatDuration(asset.duration_ms)} · {asset.content_hash?.slice(0, 12) ?? 'no hash'}</small></span>{asset.relative_path ? <button type="button" className="video-secondary-button" onClick={() => setPreviewAsset(asset)} aria-label={`Preview asset ${asset.asset_id}`}>{previewAsset?.asset_id === asset.asset_id ? 'Previewing' : 'Preview'}</button> : <span className="video-chip">{asset.capability_state}</span>}</div>)}</div> : null}
       <p className="video-footnote">All saved slides render in order and assemble into one MP4. {ttsReady && narrate ? 'Narration is synthesized locally per scene and fitted to each slide; the output manifest records the TTS workflow and audio timeline.' : 'This render is silent; the output manifest records capture mode and determinism.'}</p>

@@ -7,6 +7,7 @@ import type { VideoAsset, VideoAssetLineage, VideoCapabilities, VideoEpisode, Vi
 /** The installed preview profile (revamp §d.1 steps 5–6; video_edl.rs PREVIEW_PROFILE_ID). */
 export const VIDEO_PREVIEW_PROFILE_ID = 'mp4-h264-720p30-preview-v1'
 
+export interface VideoEdlRef { id: string; revision: number }
 export interface VideoTimelineBuildResult {
   status: string
   timeline_ref?: { id: string; revision: number } | null
@@ -139,13 +140,18 @@ export const videoApi = {
     gap_policy: 'block'
     request_id: string
   }) => nip.callTool('fina_video_timeline_build', params).then((value) => fromTransport<VideoTimelineBuildResult>(value)),
-  getTimelineEdl: (timelineId: string, revision: number) => nip.callTool('fina_video_timeline_get', { timeline_ref: { id: timelineId, revision } }).then((value) => fromTransport<VideoTimelineEdl>(value)),
+  getTimelineEdl: (timelineRef: VideoEdlRef) => nip.callTool('fina_video_timeline_get', { timeline_ref: timelineRef }).then((value) => fromTransport<VideoTimelineEdl>(value)),
+  listTimelineEdls: (projectRef: VideoEdlRef, limit = 50) => nip.callTool('fina_video_timeline_list', { project_ref: projectRef, limit }).then((value) => fromTransport<VideoTimelineEdl[]>(value)),
   runQa: (timelineId: string, timelineRevision: number, qaProfileId: string, requestId: string) => nip.callTool('fina_video_qa_run', { timeline_ref: { id: timelineId, revision: timelineRevision }, qa_profile_id: qaProfileId, request_id: requestId }).then((value) => fromTransport<VideoJob>(value)),
-  getQaReportByRef: (reportId: string) => nip.callTool('fina_video_qa_get', { report_ref: { id: reportId, revision: 1 } }).then((value) => value as Record<string, unknown>),
-  listExportProfiles: () => nip.callTool('fina_video_export_profiles_list', {}).then((value) => fromTransport<{ profiles: VideoExportProfile[] }>(value)),
-  exportPreflight: (timelineId: string, timelineRevision: number, qaReportId: string, exportProfileId: string) => nip.callTool('fina_video_export_preflight', { timeline_ref: { id: timelineId, revision: timelineRevision }, qa_report_ref: { id: qaReportId, revision: 1 }, export_profile_id: exportProfileId }).then((value) => value as Record<string, unknown>),
-  exportStart: (timelineId: string, timelineRevision: number, qaReportId: string, exportProfileId: string, requestId: string) => nip.callTool('fina_video_export_start', { timeline_ref: { id: timelineId, revision: timelineRevision }, qa_report_ref: { id: qaReportId, revision: 1 }, export_profile_id: exportProfileId, request_id: requestId }).then((value) => value as Record<string, unknown>),
-  getExportManifestV1: (manifestId: string) => nip.callTool('fina_video_export_get', { manifest_ref: { id: manifestId, revision: 1 } }).then((value) => value as Record<string, unknown>),
+  getQaReportByRef: (reportRef: VideoEdlRef) => nip.callTool('fina_video_qa_get', { report_ref: reportRef }).then((value) => fromTransport<Record<string, unknown>>(value)),
+  listExportProfiles: async (purpose?: string) => {
+    const values = fromTransport<Array<VideoExportProfile & { profile_ref?: VideoEdlRef }>>(await nip.callTool('fina_video_export_profiles_list', purpose ? { purpose } : {}))
+    return values.map((profile) => ({ ...profile, id: profile.profile_ref?.id ?? profile.id }))
+  },
+  exportPreflight: (timelineRef: VideoEdlRef, qaReportRef: VideoEdlRef, exportProfileId: string) => nip.callTool('fina_video_export_preflight', { timeline_ref: timelineRef, qa_report_ref: qaReportRef, export_profile_id: exportProfileId }).then((value) => fromTransport<Record<string, unknown>>(value)),
+  exportStart: (timelineRef: VideoEdlRef, qaReportRef: VideoEdlRef, exportProfileId: string, requestId: string) => nip.callTool('fina_video_export_start', { timeline_ref: timelineRef, qa_report_ref: qaReportRef, export_profile_id: exportProfileId, request_id: requestId }).then((value) => fromTransport<Record<string, unknown>>(value)),
+  getFinaExportManifest: (manifestRef: VideoEdlRef) => nip.callTool('fina_video_export_get', { manifest_ref: manifestRef }).then((value) => fromTransport<Record<string, unknown>>(value)),
+  listExportHistory: (projectRef: VideoEdlRef, limit = 50) => nip.callTool('fina_video_export_list', { project_ref: projectRef, limit }).then((value) => fromTransport<Record<string, unknown>[]>(value)),
   getJob: (jobId: string) => nip.callTool('video_job_status', { job_id: jobId }).then((value) => fromTransport<VideoJob>(value)),
   listJobs: (limit = 50) => nip.callTool('list_video_jobs', { limit }).then((value) => fromTransport<VideoJob[]>(value)),
   cancelJob: (jobId: string) => nip.callTool('cancel_video_job', { job_id: jobId }).then((value) => fromTransport<VideoJob>(value)),
