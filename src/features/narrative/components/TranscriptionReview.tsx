@@ -39,7 +39,9 @@ function jobStageLabel(job: NipTranscriptionJob): string {
 export function JobProgress({ job, mediaBase, onCancel, onOpenEvent }: { job: NipTranscriptionJob; mediaBase: string | null; onCancel?: (job: NipTranscriptionJob) => void; onOpenEvent?: (job: NipTranscriptionJob) => void }) {
   const active = jobIsActive(job)
   const failed = job.state === 'failed'
-  const audioUrl = mediaBase && job.audio_url_path ? nipMediaUrl(mediaBase, job.audio_url_path) : null
+  const audioName = job.audio_url_path ?? job.audio_path?.split(/[\\/]/).pop() ?? null
+  const audioPath = audioName && !job.audio_url_path ? `${job.job_id}/${audioName}` : audioName
+  const audioUrl = mediaBase && audioPath ? nipMediaUrl(mediaBase, audioPath) : null
   const progress = job.chunks_total ? Math.round((job.chunks_completed / job.chunks_total) * 100) : null
   return (
     <div className={`transcription-job ${failed ? 'is-error' : job.state === 'transcribed' ? 'is-done' : ''}`} data-testid={`transcription-job-${job.job_id}`}>
@@ -50,7 +52,7 @@ export function JobProgress({ job, mediaBase, onCancel, onOpenEvent }: { job: Ni
       </div>
       {active && progress !== null ? <div className="transcription-progress" role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}><span style={{ width: `${Math.max(4, progress)}%` }} /></div> : null}
       <p className="transcription-job-meta">
-        {job.audio_bytes ? `Audio ${formatBytes(job.audio_bytes)}` : 'Audio not downloaded yet'}
+        {job.audio_bytes ? `Audio ${formatBytes(job.audio_bytes)}` : job.state === 'transcribed' ? 'Publisher transcript used · no audio downloaded' : 'Audio not downloaded yet'}
         {job.audio_duration_seconds ? ` · ${formatDuration(job.audio_duration_seconds)}` : ''}
         {job.transcript_characters ? ` · ${job.transcript_characters.toLocaleString()} transcript characters` : ''}
       </p>

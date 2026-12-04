@@ -7,6 +7,46 @@ function fromTransport<T>(value: unknown): T {
   return toSnakeKeys(value) as T
 }
 
+function normalizeTranscriptionJob(value: unknown): NipTranscriptionJob {
+  const row = fromTransport<Record<string, unknown>>(value)
+  const status = typeof row.status === 'string' ? row.status : ''
+  const stage = typeof row.stage === 'string' ? row.stage : typeof row.step === 'string' ? row.step : status
+  const state = typeof row.state === 'string' ? row.state : status === 'completed' ? 'transcribed' : status === 'failed' ? 'failed' : status === 'cancelled' ? 'cancelled' : stage === 'queued' ? 'queued' : stage === 'downloading_audio' ? 'download' : stage === 'committed' ? 'transcribe' : stage
+  const createdAt = typeof row.created_at === 'string' ? row.created_at : new Date().toISOString()
+  const startedAt = typeof row.started_at === 'string' ? row.started_at : createdAt
+  const audioDurationMs = typeof row.audio_duration_ms === 'number' ? row.audio_duration_ms : null
+  const warnings = Array.isArray(row.warnings) ? row.warnings.filter((item): item is string => typeof item === 'string') : []
+  const events = Array.isArray(row.events) ? row.events as NipTranscriptionJob['events'] : []
+  return {
+    job_id: typeof row.job_id === 'string' ? row.job_id : '',
+    source_id: typeof row.source_id === 'string' ? row.source_id : '',
+    source_native_id: typeof row.source_native_id === 'string' ? row.source_native_id : null,
+    canonical_url: typeof row.canonical_url === 'string' ? row.canonical_url : null,
+    title: typeof row.title === 'string' ? row.title : null,
+    state,
+    step: stage,
+    detail: typeof row.detail === 'string' ? row.detail : typeof row.safe_error_message === 'string' ? row.safe_error_message : null,
+    error_code: typeof row.error_code === 'string' ? row.error_code : typeof row.safe_error_code === 'string' ? row.safe_error_code : null,
+    error_message: typeof row.error_message === 'string' ? row.error_message : typeof row.safe_error_message === 'string' ? row.safe_error_message : null,
+    audio_bytes: typeof row.audio_bytes === 'number' ? row.audio_bytes : typeof row.audio_size_bytes === 'number' ? row.audio_size_bytes : null,
+    audio_content_type: typeof row.audio_content_type === 'string' ? row.audio_content_type : null,
+    audio_path: typeof row.audio_path === 'string' ? row.audio_path : null,
+    audio_url_path: typeof row.audio_url_path === 'string' ? row.audio_url_path : null,
+    audio_duration_seconds: typeof row.audio_duration_seconds === 'number' ? row.audio_duration_seconds : audioDurationMs === null ? null : audioDurationMs / 1000,
+    chunks_total: typeof row.chunks_total === 'number' ? row.chunks_total : typeof row.chunk_total === 'number' ? row.chunk_total : null,
+    chunks_completed: typeof row.chunks_completed === 'number' ? row.chunks_completed : typeof row.chunk_index === 'number' ? row.chunk_index : 0,
+    transcript_characters: typeof row.transcript_characters === 'number' ? row.transcript_characters : null,
+    transcript_preview: typeof row.transcript_preview === 'string' ? row.transcript_preview : null,
+    transcript_path: typeof row.transcript_path === 'string' ? row.transcript_path : null,
+    event_id: typeof row.event_id === 'string' ? row.event_id : null,
+    warnings,
+    started_at: startedAt,
+    updated_at: typeof row.updated_at === 'string' ? row.updated_at : createdAt,
+    finished_at: typeof row.finished_at === 'string' ? row.finished_at : null,
+    events,
+  }
+}
+
 export const narrativeApi = {
   health: async () => fromTransport<NipHealth>(await nip.callTool('health')),
   capabilities: async () => fromTransport<NipCapabilities>(await nip.callTool('capabilities')),
@@ -101,7 +141,7 @@ export const narrativeApi = {
       source_id: args.sourceId,
       source_native_id: args.sourceNativeId,
       canonical_url: args.canonicalUrl,
-    }).then((value) => fromTransport<Record<string, unknown>>(value)),
+    }).then((value) => normalizeTranscriptionJob(value)),
   asrStatus: () => nip.callTool('nip_asr_status').then((value) => fromTransport<NipAsrStatus>(value)),
   ensureComfyWorkspace: () => nip.callTool('ensure_comfy_workspace').then((value) => fromTransport<NipComfyWorkspaceReport>(value)),
   findPodcastEpisodeEvent: (args: { sourceId: string; sourceNativeId?: string | null; canonicalUrl?: string | null }) =>
@@ -115,13 +155,13 @@ export const narrativeApi = {
       source_id: args.sourceId,
       source_native_id: args.sourceNativeId,
       canonical_url: args.canonicalUrl,
-    }).then((value) => fromTransport<NipTranscriptionJob>(value)),
+    }).then((value) => normalizeTranscriptionJob(value)),
   podcastTranscriptionStatus: (jobId: string) =>
-    nip.callTool('podcast_transcription_status', { job_id: jobId }).then((value) => fromTransport<NipTranscriptionJob>(value)),
+    nip.callTool('podcast_transcription_status', { job_id: jobId }).then((value) => normalizeTranscriptionJob(value)),
   listPodcastTranscriptionJobs: (sourceId?: string, limit = 20) =>
-    nip.callTool('list_podcast_transcription_jobs', { source_id: sourceId, limit }).then((value) => fromTransport<NipTranscriptionJob[]>(value)),
+    nip.callTool('list_podcast_transcription_jobs', { source_id: sourceId, limit }).then((value) => (fromTransport<unknown[]>(value) ?? []).map(normalizeTranscriptionJob)),
   cancelPodcastTranscription: (jobId: string) =>
-    nip.callTool('cancel_podcast_transcription', { job_id: jobId }).then((value) => fromTransport<NipTranscriptionJob>(value)),
+    nip.callTool('cancel_podcast_transcription', { job_id: jobId }).then((value) => normalizeTranscriptionJob(value)),
   deletePodcastTranscriptionJob: (jobId: string, deleteArtifacts = true) =>
     nip.callTool('delete_podcast_transcription_job', { job_id: jobId, delete_artifacts: deleteArtifacts }).then((value) => fromTransport<{ removed: boolean }>(value)),
   listMediaArtifacts: (limit = 50) =>

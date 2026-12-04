@@ -55,9 +55,9 @@ export interface NarrativeEvidencePage {
 }
 
 /**
- * Read-only cross-owner evidence view. Native records remain nested and are
- * never converted into a shared persistence model or joined by title/URL.
- * A missing optional scraper sidecar does not hide NIP evidence.
+ * Read-only unified evidence view. Native records remain nested and are never
+ * converted into a shared persistence model or joined by title/URL. A missing
+ * optional scraper capability does not hide canonical NIP evidence.
  */
 export async function listEvidence(args: {
   asOf: string
@@ -171,7 +171,7 @@ export async function deleteSource(action: SourceLifecycleAction): Promise<void>
 
 /**
  * Single UI-facing repository. Adapters stay namespaced so domain-specific reads
- * retain their original contracts while cross-owner source mutations route here.
+ * retain their native contracts while all source mutations route through NIP.
  */
 export const narrativeRepository = {
   nip: narrativeApi,

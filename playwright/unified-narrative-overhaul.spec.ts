@@ -198,6 +198,32 @@ test('unified source CRUD, 40-site batch, scheduled acquisition, narrative featu
   await expect(page.getByTestId('bulk-validation-summary')).toContainText('0 errors')
   await page.getByTestId('source-bulk-commit').click()
   await expect(page.getByTestId('bulk-commit-summary')).toContainText('40 created')
+  const rollbackCandidate = profileFor(`${base}-rollback`, 2, runId)
+  const malformedCandidate = profileFor('invalid source id', 3, runId)
+  const rollbackBatch = [rollbackCandidate, rollbackCandidate, malformedCandidate]
+  const validationResponse = await request.post(`${apiOrigin}/api/v1/sources:validate-bulk`, {
+    data: { profiles: rollbackBatch, mode: 'all_or_nothing', confirm_rights: false, rights_statement: null },
+  })
+  expect(validationResponse.ok()).toBeTruthy()
+  const validationBody = await validationResponse.json() as { data: { valid: number; invalid: number; rows: Array<{ valid: boolean; errors: string[] }> } }
+  expect(validationBody.data.valid).toBe(1)
+  expect(validationBody.data.invalid).toBe(2)
+  expect(validationBody.data.rows[1].errors).toContain('duplicate source_id in batch')
+  expect(validationBody.data.rows[2].valid).toBe(false)
+  const rollbackResponse = await request.post(`${apiOrigin}/api/v1/sources:bulk-upsert`, {
+    data: { profiles: rollbackBatch, mode: 'all_or_nothing', confirm_rights: false, rights_statement: null },
+  })
+  expect(rollbackResponse.status()).toBe(422)
+  const rollbackBody = await rollbackResponse.json() as { error: { code: string; message: string; field_errors: Array<{ index: number; error: string }> } }
+  expect(rollbackBody.error.code).toBe('bulk_validation_failed')
+  expect(rollbackBody.error.message).toBe('No profiles committed because validation failed')
+  expect(rollbackBody.error.field_errors).toEqual(expect.arrayContaining([
+    expect.objectContaining({ index: 1, error: 'duplicate source_id in batch' }),
+    expect.objectContaining({ index: 2 }),
+  ]))
+  const afterRollback = await request.get(`${apiOrigin}/api/v1/site-profiles`)
+  const afterRollbackBody = await afterRollback.json() as { data: Array<{ source_id: string }> }
+  expect(afterRollbackBody.data.some((row) => row.source_id === rollbackCandidate.source_id)).toBe(false)
   await page.getByTestId('source-page-size').selectOption('20')
   await expect(page.locator('[data-testid^="source-row-"]')).toHaveCount(20)
   await page.getByTestId('source-next-page').click()
@@ -226,6 +252,19 @@ test('unified source CRUD, 40-site batch, scheduled acquisition, narrative featu
   // Canonical acquisition currently supports reviewed podcast bindings only;
   // the RSS bulk-import fixtures remain catalog-only and are not falsely marked successful.
   // Observe one scheduled run and a distinct manual run for canonical TTU.
+  const failureSourceId = `${base}-injected-503`
+  const failureProfile = profileFor(failureSourceId, 0, runId).profile
+  ;(failureProfile.discovery as Record<string, unknown>).feed_url = `${fixtureOrigin}/fixture/failing.xml`
+  const failureProfileResponse = await request.post(`${apiOrigin}/api/v1/site-profiles`, { data: { profile: failureProfile } })
+  expect(failureProfileResponse.ok(), 'local 503 source profile should be created').toBeTruthy()
+  const failureRights = await request.post(`${apiOrigin}/api/v1/site-profiles/${failureSourceId}/rights-approval`, {
+    data: { statement: `Synthetic loopback failure fixture for ${runId}; no external source access.`, confirm: true },
+  })
+  expect(failureRights.ok()).toBeTruthy()
+  const failureBinding = await request.post(`${apiOrigin}/api/v1/site-profiles/${failureSourceId}/acquisition-binding`, {
+    data: { source_id: failureSourceId, reviewed_by: 'playwright-local-fixture-review', review_note: 'Loopback 503 endpoint only.', confirm: true },
+  })
+  expect(failureBinding.ok()).toBeTruthy()
   await page.getByTestId('tab-unified-workers').click()
   await page.getByTestId('worker-create').click()
   const workerForm = page.getByTestId('worker-form')
@@ -297,7 +336,8 @@ test('unified source CRUD, 40-site batch, scheduled acquisition, narrative featu
   await page.getByTestId('rd-experiment-name').fill(`Unified E2E experiment ${runId}`)
   await page.getByTestId('rd-dataset-source').selectOption(workerId)
   await page.getByTestId('rd-feature-set').selectOption({ label: `E2E feature set ${runId}` })
-  await page.getByTestId('rd-execution-mode').selectOption('simulation')
+  await expect(page.getByTestId('rd-execution-mode')).toHaveValue('simulation')
+  await expect(page.getByTestId('rd-execution-mode')).toBeDisabled()
   await page.getByTestId('rd-variant-add').click()
   await page.getByTestId('rd-variant-baseline').selectOption('baseline')
   await page.getByTestId('rd-variant-add').click()
@@ -311,8 +351,8 @@ test('unified source CRUD, 40-site batch, scheduled acquisition, narrative featu
   await page.getByTestId('rd-experiment-run').click()
   await expect(page.getByTestId('rd-experiment-state')).toContainText('completed', { timeout: 300_000 })
   await page.getByTestId('rd-experiment-compare').click()
-  await expect(page.getByTestId('rd-baseline-results')).toContainText('metrics')
-  await expect(page.getByTestId('rd-ablation-results')).toContainText('metrics')
+  await expect(page.getByTestId('rd-baseline-results')).toContainText('Simulation output')
+  await expect(page.getByTestId('rd-ablation-results')).toContainText('Simulation output')
   await expect(page.getByTestId('rd-ab-results')).toContainText('control')
   await expect(page.getByTestId('rd-ab-results')).toContainText('treatment')
   await expect(page.getByTestId('rd-reproducibility-metadata')).toContainText('feature revision')
@@ -328,4 +368,37 @@ test('unified source CRUD, 40-site batch, scheduled acquisition, narrative featu
   await page.getByTestId(`worker-row-${workerId}`).getByTestId('worker-delete').click()
   await page.getByTestId('confirm-delete-worker').click()
   await expect(page.getByTestId(`worker-row-${workerId}`)).toHaveCount(0)
+
+  const diagnosticWorkerId = `ttu-e2e-503-worker-${runId}`
+  await page.getByTestId('worker-create').click()
+  const diagnosticForm = page.getByTestId('worker-form')
+  await diagnosticForm.getByLabel('Worker ID').fill(diagnosticWorkerId)
+  await diagnosticForm.getByLabel('Display name').fill('Injected 503 diagnostics worker')
+  await diagnosticForm.getByLabel('Schedule type').selectOption('manual')
+  await diagnosticForm.getByLabel('Timezone').fill('UTC')
+  await diagnosticForm.getByLabel('Max items per source').fill(String(acquisitionTopK))
+  await page.getByTestId(`worker-source-${sourceId}`).check()
+  await page.getByTestId(`worker-source-${failureSourceId}`).check()
+  await diagnosticForm.getByRole('button', { name: 'Create worker' }).click()
+  const diagnosticWorker = page.getByTestId(`worker-row-${diagnosticWorkerId}`)
+  await expect(diagnosticWorker).toContainText('2 sites')
+  await diagnosticWorker.getByTestId('worker-run-now').click()
+  const diagnosticJob = page.getByTestId(`worker-job-${diagnosticWorkerId}-manual`)
+  await expect(diagnosticJob).toContainText('partial', { timeout: 180_000 })
+  await expect(diagnosticJob).toContainText('1 succeeded')
+  await expect(diagnosticJob).toContainText('1 failed')
+  await expect(diagnosticJob).toContainText('canonical_acquisition_failed')
+  await expect(diagnosticJob).toContainText('The authorized podcast profile could not be acquired')
+  await expect(diagnosticJob).not.toContainText('Synthetic fixture failure')
+  const jobsResponse = await request.get(`${apiOrigin}/api/v1/jobs?limit=200`)
+  expect(jobsResponse.ok()).toBeTruthy()
+  const jobsBody = await jobsResponse.json() as { data: { items: Array<{ worker_id: string; trigger_kind: string; items: Array<{ source_id: string; state: string; event_id: string | null; error_code: string | null; safe_error_message: string | null; outcome: { event_written?: boolean } }> }> } }
+  const diagnosticJobRecord = jobsBody.data.items.find((job) => job.worker_id === diagnosticWorkerId && job.trigger_kind === 'manual')
+  expect(diagnosticJobRecord, 'manual diagnostic job must be durable and inspectable').toBeTruthy()
+  const failedItem = diagnosticJobRecord!.items.find((item) => item.source_id === failureSourceId)
+  expect(failedItem?.state).toBe('failed')
+  expect(failedItem?.error_code).toBe('canonical_acquisition_failed')
+  expect(failedItem?.safe_error_message).toBe('The authorized podcast profile could not be acquired')
+  expect(failedItem?.event_id).toBeNull()
+  expect(failedItem?.outcome.event_written).toBe(false)
 })

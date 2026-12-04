@@ -1,13 +1,21 @@
 import { mkdtemp } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { tmpdir, homedir } from 'node:os'
+import { delimiter, join, resolve } from 'node:path'
 import { execFileSync, spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const port = Number(process.env.FINA_SCRAPER_HTTP_PORT ?? 8794)
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('FINA_SCRAPER_HTTP_PORT must be a valid TCP port.')
+// Cargo is installed under ~/.cargo/bin on dev machines but that directory is
+// not always on PATH for a Playwright-spawned webServer (spawnSync cargo
+// ENOENT). Mirror scripts/dev-http.mjs: put the cargo bin dir on PATH first.
+const cargoBin = resolve(process.env.CARGO_HOME || resolve(homedir(), '.cargo'), 'bin')
+if (existsSync(join(cargoBin, process.platform === 'win32' ? 'cargo.exe' : 'cargo'))
+  && !process.env.PATH.split(delimiter).includes(cargoBin)) {
+  process.env.PATH = `${cargoBin}${delimiter}${process.env.PATH}`
+}
 const targetDir = process.env.CARGO_TARGET_DIR ?? join(root, 'modules', 'target')
 const binary = join(targetDir, 'release', process.platform === 'win32' ? 'fina-scraper.exe' : 'fina-scraper')
 console.error('[unified-e2e] building current fina-scraper source (offline)')

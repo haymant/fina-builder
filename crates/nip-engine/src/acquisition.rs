@@ -310,14 +310,19 @@ impl AcquisitionSupervisor {
     /// Start the worker, complete the MCP handshake, and retain the child for
     /// the lifetime of the NIP service.
     pub fn start(binary: &Path, lake_dir: &Path) -> Result<Self, String> {
-        let mut child = Command::new(binary)
+        let mut command = Command::new(binary);
+        command
             .args(["mcp", "--transport", "stdio"])
             .env_clear()
             .env("NIP_LAKE_DIR", lake_dir)
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::inherit());
+        if let Some(home) = std::env::var_os("HOME") {
+            command.env("HOME", home);
+        }
+        let mut child = command
             .spawn()
             .map_err(|error| format!("could not start acquisition worker: {error}"))?;
         let pid = child.id();

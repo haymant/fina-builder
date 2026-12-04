@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Search, Star } from 'lucide-react'
+import { safeLoad } from 'js-yaml'
 import { Button } from '../../../components/ui/button'
 import { PanelCard } from '../../shared/components/PanelCard'
 import type { NipPodcastSubscription, NipEvent, NipSource, NipSourceKind } from '../types'
@@ -11,6 +12,24 @@ import { scraperApi } from '../scraperApi'
 import { UnifiedSourceCatalog } from './UnifiedSourceCatalog'
 
 const FAVOURITES_KEY = 'fina.nip.source-favourites.v1'
+
+function parseCompleteSiteConfig(text: string): string {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch (jsonReason) {
+    try {
+      parsed = safeLoad(text)
+    } catch (yamlReason) {
+      const detail = yamlReason instanceof Error ? yamlReason.message : String(jsonReason)
+      throw new Error(`Invalid JSON or YAML: ${detail}`)
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Profile must be a complete object, not a scalar or array.')
+  }
+  return JSON.stringify(parsed, null, 2)
+}
 
 function loadFavourites(): Set<string> {
   try {
@@ -142,8 +161,11 @@ export function SourcesView({
   const saveProfile = async () => {
     const creating = profileEditId === '__new__'
     if (!profileEditId || !profileDraft || (!creating && !profileRevision)) return
-    try { JSON.parse(profileDraft) } catch (reason) {
-      setProfileMessage(reason instanceof Error ? `Invalid JSON: ${reason.message}` : 'Profile JSON is invalid.')
+    let normalizedProfile: string
+    try {
+      normalizedProfile = parseCompleteSiteConfig(profileDraft)
+    } catch (reason) {
+      setProfileMessage(reason instanceof Error ? reason.message : 'Profile JSON or YAML is invalid.')
       setProfileMessageIsError(true)
       return
     }
@@ -151,16 +173,16 @@ export function SourcesView({
     setProfileMessage(null)
     setProfileMessageIsError(false)
     try {
-      const validation = await scraperApi.validateSiteProfile(profileDraft)
+      const validation = await scraperApi.validateSiteProfile(normalizedProfile)
       if (validation.status !== 'valid') throw new Error(validation.error ?? 'Profile validation failed.')
       if (creating) {
-        const result = await scraperApi.createSiteProfile(profileDraft)
+        const result = await scraperApi.createSiteProfile(normalizedProfile)
         setProfileMessage(`Created and validated ${result.site_id ?? 'new profile'}.`)
         await onChanged()
         setProfileEditId(null)
         return
       }
-      const result = await scraperApi.saveSiteProfile({ siteId: profileEditId, expectedSha256: profileRevision!, profileJson: profileDraft })
+      const result = await scraperApi.saveSiteProfile({ siteId: profileEditId, expectedSha256: profileRevision!, profileJson: normalizedProfile })
       if (!result.sha256) throw new Error('Worker did not return the new profile revision hash.')
       setProfileRevision(result.sha256)
       setProfileMessage(`Saved and validated the complete ${profileEditId} profile. Backup: ${result.backup ?? 'created'}; settings apply to subsequent worker runs.`)
@@ -399,12 +421,12 @@ export function SourcesView({
         <div className="narrative-dialog-backdrop" data-testid="scraper-profile-editor" onMouseDown={() => { if (!profileBusy) setProfileEditId(null) }}>
           <div className="narrative-dialog" role="dialog" aria-modal="true" aria-label={`Edit scraper profile ${profileEditId}`} onMouseDown={(event) => event.stopPropagation()}>
             <header className="narrative-dialog-head">
-              <div className="min-w-0"><p className="eyebrow">Worker-owned complete SiteConfig</p><h2 className="mt-1 truncate text-sm font-semibold text-main">{profileEditId === '__new__' ? 'Create profile' : profileEditId}</h2><p className="mt-1 text-[10px] text-muted">Complete versioned JSON representation · strict server validation · revision-guarded atomic YAML save with backup. The profile ID is immutable after creation.</p></div>
+              <div className="min-w-0"><p className="eyebrow">Worker-owned complete SiteConfig</p><h2 className="mt-1 truncate text-sm font-semibold text-main">{profileEditId === '__new__' ? 'Create profile' : profileEditId}</h2><p className="mt-1 text-[10px] text-muted">Complete versioned YAML or JSON representation · strict server validation · revision-guarded atomic YAML save with backup. The profile ID is immutable after creation.</p></div>
               <Button variant="ghost" size="sm" disabled={profileBusy} onClick={() => setProfileEditId(null)}>Close</Button>
             </header>
             <div className="narrative-dialog-body">
               {profileBusy && !profileDraft ? <p className="text-[11px] text-muted" role="status">Loading current profile settings…</p> : null}
-              {profileDraft ? <label className="block text-[11px] text-main">Complete profile JSON<textarea className="narrative-input mt-1 min-h-[28rem] w-full font-mono text-[10px]" spellCheck={false} value={profileDraft} onChange={(event) => setProfileDraft(event.target.value)} data-testid="scraper-profile-json" /></label> : null}
+              {profileDraft ? <label className="block text-[11px] text-main">Complete profile YAML or JSON<textarea className="narrative-input mt-1 min-h-[28rem] w-full font-mono text-[10px]" spellCheck={false} value={profileDraft} onChange={(event) => setProfileDraft(event.target.value)} data-testid="scraper-profile-json" /></label> : null}
               <p className="mt-3 text-[10px] text-muted">All schema sections are represented, including discovery, site kind, politeness, extraction strategies/selectors, ASR, NLP, Alpaca, bars, and EDGAR. Unknown fields are rejected; secret values are host-owned and must not be added to profiles.</p>
               {profileMessage ? <p className={`mt-3 text-[11px] ${profileMessageIsError ? 'text-red-600' : 'text-main'}`} role={profileMessageIsError ? 'alert' : 'status'}>{profileMessage}</p> : null}
               <div className="mt-3 flex justify-between gap-2"><Button variant="outline" size="sm" disabled={profileBusy || profileEditId === '__new__' || !profileRevision} onClick={() => void archiveProfile()}>Archive profile</Button><div className="flex gap-2"><Button variant="ghost" size="sm" disabled={profileBusy} onClick={() => setProfileEditId(null)}>Cancel</Button><Button variant="default" size="sm" disabled={profileBusy || !profileDraft || (profileEditId !== '__new__' && !profileRevision)} onClick={() => void saveProfile()}>{profileBusy ? 'Saving…' : profileEditId === '__new__' ? 'Validate and create' : 'Validate and save'}</Button></div></div>

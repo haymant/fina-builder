@@ -197,6 +197,28 @@ describe('SourcesView (NIP authority)', () => {
     await waitFor(() => expect(scraperApiMock.archiveSiteProfile).toHaveBeenCalledWith({ siteId: 'fina-site-a', expectedSha256: 'revision-1', confirm: true }))
   })
 
+  it('accepts complete SiteConfig YAML when creating a worker profile', async () => {
+    await renderView()
+    fireEvent.click(screen.getByTestId('scraper-profile-create'))
+    fireEvent.change(screen.getByTestId('scraper-profile-json'), { target: { value: [
+      'id: yaml-site',
+      'name: YAML site',
+      'kind: rss',
+      'base_url: https://example.com/',
+      'enabled: false',
+      'discovery:',
+      '  rss: https://example.com/feed.xml',
+      '  poll_interval_min: 60',
+    ].join('\n') } })
+    fireEvent.click(screen.getByRole('button', { name: 'Validate and create' }))
+    await waitFor(() => expect(scraperApiMock.validateSiteProfile).toHaveBeenCalled())
+    const validationCall = scraperApiMock.validateSiteProfile.mock.calls.at(-1) as unknown as [string] | undefined
+    const normalized = JSON.parse(String(validationCall?.[0])) as { id: string; discovery: { poll_interval_min: number } }
+    expect(normalized.id).toBe('yaml-site')
+    expect(normalized.discovery.poll_interval_min).toBe(60)
+    expect(scraperApiMock.createSiteProfile).toHaveBeenCalledWith(expect.stringContaining('"id": "yaml-site"'))
+  })
+
   it('lists disabled inventory without implying it is a source or probeable', async () => {
     await renderView(siteInventory)
     expect(screen.getByTestId('scraper-inventory-enabled-reuters').textContent).toBe('disabled')

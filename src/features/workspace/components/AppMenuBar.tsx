@@ -175,7 +175,7 @@ export function AppMenuBar(props: AppMenuBarProps & { right?: ReactNode }) {
         <MenubarMenu>
           <MenubarTrigger data-testid="menu-rd">R&amp;D</MenubarTrigger>
           <MenubarContent>
-            {by('R&D').filter((c) => c.id === 'rd:dashboard').map((c) => <Item key={c.id} cmd={{ ...c, label: 'Dashboard' }} />)}
+            {by('R&D').filter((c) => c.id === 'rd:dashboard').map((c) => <Item key={c.id} testId="menuitem-rd-overview" cmd={{ ...c, label: 'Dashboard' }} />)}
             <MenubarSub>
               <MenubarSubTrigger>Runs</MenubarSubTrigger>
               <MenubarSubContent>

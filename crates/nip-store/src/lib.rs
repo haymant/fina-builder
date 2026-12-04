@@ -1791,7 +1791,7 @@ impl Store {
             )
             .optional()?
             .ok_or(StoreError::PodcastTranscriptionJobNotFound)?;
-        if job.cancellation_requested && status == "running" {
+        if job.cancellation_requested && status != "cancelled" {
             return Err(StoreError::PodcastTranscriptionJobCannotDelete);
         }
         if matches!(job.status.as_str(), "completed" | "failed" | "cancelled")
@@ -1862,6 +1862,31 @@ impl Store {
             )
             .optional()
             .map_err(StoreError::from)
+    }
+
+    pub fn set_podcast_transcription_audio(
+        &mut self,
+        job_id: &str,
+        audio_path: &Path,
+        audio_size_bytes: u64,
+        now: DateTime<Utc>,
+    ) -> Result<PodcastTranscriptionJob, StoreError> {
+        let changed = self.connection.execute(
+            "UPDATE nip_podcast_transcription_jobs
+             SET audio_path = ?, audio_size_bytes = ?, updated_at = ?
+             WHERE job_id = ?",
+            params![
+                audio_path.to_string_lossy().as_ref(),
+                audio_size_bytes as i64,
+                now,
+                job_id
+            ],
+        )?;
+        if changed != 1 {
+            return Err(StoreError::PodcastTranscriptionJobNotFound);
+        }
+        self.podcast_transcription_job(job_id)?
+            .ok_or(StoreError::PodcastTranscriptionJobNotFound)
     }
 
     pub fn podcast_transcription_jobs(
@@ -9545,6 +9570,20 @@ mod tests {
         assert_eq!(cancelled.status, "cancelled");
         assert!(store
             .cancel_podcast_transcription_job(&job.job_id, now)
+            .is_err());
+        assert!(store
+            .update_podcast_transcription_job(
+                &job.job_id,
+                "completed",
+                "committed",
+                0,
+                None,
+                100,
+                Some("late completion".into()),
+                None,
+                None,
+                now,
+            )
             .is_err());
         assert_eq!(
             store
