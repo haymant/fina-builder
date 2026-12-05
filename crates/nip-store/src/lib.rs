@@ -57,7 +57,8 @@ const MIGRATION_28: &str = include_str!("../migrations/0028_fina_job_state_histo
 const MIGRATION_29: &str = include_str!("../migrations/0029_fina_worker_schedule_state.sql");
 const MIGRATION_30: &str = include_str!("../migrations/0030_narrative_build_results.sql");
 const MIGRATION_31: &str = include_str!("../migrations/0031_podcast_transcription_jobs.sql");
-const LATEST_SCHEMA_VERSION: u32 = 31;
+const MIGRATION_32: &str = include_str!("../migrations/0032_nip_entity_instrument_bridge.sql");
+const LATEST_SCHEMA_VERSION: u32 = 32;
 mod fina_runtime;
 mod fina_runtime_ext;
 pub use fina_runtime::{FinaJob, FinaJobItem, FinaWorker, FinaWorkerDraft, FinaWorkerSource};
@@ -130,6 +131,8 @@ pub enum StoreError {
     InvalidNipEntityResolution,
     #[error("NIP feature snapshot request is invalid")]
     InvalidNipFeatureRequest,
+    #[error("NIP entity instrument mapping request is invalid")]
+    InvalidNipEntityInstrumentMapping,
     #[error("acquisition payload serialization failed")]
     AcquisitionPayloadSerialization(serde_json::Error),
     #[error("Video project was not found")]
@@ -463,6 +466,59 @@ pub struct NipEntityRecord {
     pub display_name: String,
     pub created_by: String,
     pub created_at: DateTime<Utc>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NipSymbolMasterBoundary {
+    pub symbol: String,
+    pub market: String,
+    pub exchange: String,
+    pub asset_class: String,
+    pub instrument_type: String,
+    pub tradable: bool,
+    pub status: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NipEntityInstrumentDraft {
+    pub mapping_lineage_id: String,
+    pub revision: u32,
+    pub entity_id: String,
+    pub tradeac_instrument_id: String,
+    pub symbol: String,
+    pub venue: String,
+    pub market: String,
+    pub asset_class: String,
+    pub instrument_type: String,
+    pub review_status: String,
+    pub valid_from: Option<DateTime<Utc>>,
+    pub valid_to: Option<DateTime<Utc>>,
+    pub supersedes_mapping_id: Option<String>,
+    pub reviewer: String,
+    pub reason: String,
+    pub evidence_refs: Vec<String>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NipEntityInstrumentRecord {
+    pub mapping_id: String,
+    pub mapping_lineage_id: String,
+    pub revision: u32,
+    pub entity_id: String,
+    pub tradeac_instrument_id: String,
+    pub symbol: String,
+    pub venue: String,
+    pub market: String,
+    pub asset_class: String,
+    pub instrument_type: String,
+    pub review_status: String,
+    pub valid_from: Option<DateTime<Utc>>,
+    pub valid_to: Option<DateTime<Utc>>,
+    pub known_at: DateTime<Utc>,
+    pub supersedes_mapping_id: Option<String>,
+    pub reviewer: String,
+    pub reason: String,
+    pub evidence_refs: Vec<String>,
+    pub mapping_hash: String,
+    pub eligibility: String,
+    pub blocking_reasons: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2843,6 +2899,119 @@ impl Store {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub fn list_nip_entity_instruments(
+        &self,
+        entity_id: Option<&str>,
+        as_of: Option<DateTime<Utc>>,
+        include_history: bool,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<NipEntityInstrumentRecord>, StoreError> {
+        if entity_id.is_some_and(|value| value.trim().is_empty()) || limit == 0 || limit > 200 {
+            return Err(StoreError::InvalidNipEntityInstrumentMapping);
+        }
+        let snapshot = as_of.unwrap_or_else(Utc::now);
+        let query = if include_history {
+            "SELECT mapping_id, COALESCE(mapping_lineage_id, mapping_id), COALESCE(revision, 1), entity_id,
+                    tradeac_instrument_id, symbol, venue, COALESCE(market, ''), COALESCE(asset_class, ''),
+                    COALESCE(instrument_type, ''), review_status, valid_from, valid_to, known_at,
+                    supersedes_mapping_id, reviewer, reason, COALESCE(evidence_json, '[]'), COALESCE(mapping_hash, '')
+             FROM nip_entity_instruments WHERE (? IS NULL OR entity_id = ?) AND known_at <= ?
+             ORDER BY known_at DESC, mapping_lineage_id, revision DESC, mapping_id LIMIT ? OFFSET ?"
+        } else {
+            "SELECT mapping_id, COALESCE(mapping_lineage_id, mapping_id), COALESCE(revision, 1), entity_id,
+                    tradeac_instrument_id, symbol, venue, COALESCE(market, ''), COALESCE(asset_class, ''),
+                    COALESCE(instrument_type, ''), review_status, valid_from, valid_to, known_at,
+                    supersedes_mapping_id, reviewer, reason, COALESCE(evidence_json, '[]'), COALESCE(mapping_hash, '')
+             FROM nip_entity_instruments WHERE (? IS NULL OR entity_id = ?) AND known_at <= ?
+               AND revision = (SELECT MAX(previous.revision) FROM nip_entity_instruments previous
+                               WHERE previous.mapping_lineage_id = nip_entity_instruments.mapping_lineage_id
+                                 AND previous.known_at <= ?)
+             ORDER BY known_at DESC, mapping_lineage_id, revision DESC, mapping_id LIMIT ? OFFSET ?"
+        };
+        let mut statement = self.connection.prepare(query)?;
+        let rows = if include_history {
+            statement.query_map(params![entity_id, entity_id, snapshot, i64::from(limit), i64::from(offset)], mapping_row)
+        } else {
+            statement.query_map(params![entity_id, entity_id, snapshot, snapshot, i64::from(limit), i64::from(offset)], mapping_row)
+        }?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(StoreError::from).map(|records| {
+            records.into_iter().map(|record| mapping_with_eligibility(record, snapshot)).collect()
+        })
+    }
+    pub fn record_nip_entity_instrument_decision(
+        &mut self,
+        draft: &NipEntityInstrumentDraft,
+        symbol_master: &NipSymbolMasterBoundary,
+    ) -> Result<NipEntityInstrumentRecord, StoreError> {
+        self.record_nip_entity_instrument_decision_at(draft, symbol_master, Utc::now())
+    }
+    pub fn record_nip_entity_instrument_decision_at(
+        &mut self,
+        draft: &NipEntityInstrumentDraft,
+        symbol_master: &NipSymbolMasterBoundary,
+        known_at: DateTime<Utc>,
+    ) -> Result<NipEntityInstrumentRecord, StoreError> {
+        let nonempty = |value: &str| !value.trim().is_empty();
+        let symbol = draft.symbol.trim().to_ascii_uppercase();
+        let master_symbol = symbol_master.symbol.trim().to_ascii_uppercase();
+        let supported_asset = matches!(draft.asset_class.as_str(), "equity" | "us_equity" | "etf");
+        if !nonempty(&draft.mapping_lineage_id) || draft.revision == 0 || !nonempty(&draft.entity_id)
+            || !nonempty(&draft.tradeac_instrument_id) || !nonempty(&symbol) || !nonempty(&draft.venue)
+            || !nonempty(&draft.market) || !nonempty(&draft.asset_class) || !nonempty(&draft.instrument_type)
+            || !matches!(draft.review_status.as_str(), "pending" | "accepted" | "rejected")
+            || !nonempty(&draft.reviewer) || !nonempty(&draft.reason)
+            || draft.valid_to.zip(draft.valid_from).is_some_and(|(to, from)| to <= from)
+            || symbol != master_symbol || draft.market != symbol_master.market || draft.venue != symbol_master.exchange
+            || draft.asset_class != symbol_master.asset_class || draft.instrument_type != symbol_master.instrument_type
+            || !symbol_master.tradable || !matches!(symbol_master.status.as_str(), "active" | "listed" | "tradable")
+            || !supported_asset || draft.evidence_refs.iter().any(|value| !nonempty(value))
+        { return Err(StoreError::InvalidNipEntityInstrumentMapping); }
+        let transaction = self.connection.transaction()?;
+        let entity_exists: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM nip_entities WHERE entity_id = ?)", params![draft.entity_id], |row| row.get(0))?;
+        if !entity_exists { return Err(StoreError::InvalidNipEntityInstrumentMapping); }
+        let previous: Option<(String, i32)> = transaction.query_row(
+            "SELECT mapping_id, revision FROM nip_entity_instruments WHERE COALESCE(mapping_lineage_id, mapping_id) = ? AND revision = ?",
+            params![draft.mapping_lineage_id, i64::from(draft.revision.saturating_sub(1))],
+            |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+        if draft.revision == 1 {
+            if draft.supersedes_mapping_id.is_some() { return Err(StoreError::InvalidNipEntityInstrumentMapping); }
+        } else if previous.as_ref().is_none_or(|row| draft.supersedes_mapping_id.as_deref() != Some(row.0.as_str())) {
+            return Err(StoreError::InvalidNipEntityInstrumentMapping);
+        }
+        let mapping_hash = mapping_hash(draft, &symbol);
+        if let Some((mapping_id, existing_hash)) = transaction.query_row(
+            "SELECT mapping_id, COALESCE(mapping_hash, '') FROM nip_entity_instruments WHERE COALESCE(mapping_lineage_id, mapping_id) = ? AND revision = ?",
+            params![draft.mapping_lineage_id, i64::from(draft.revision)],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).optional()? {
+            if existing_hash == mapping_hash {
+                let record = transaction.query_row(MAPPING_SELECT, params![mapping_id], mapping_row)?;
+                transaction.commit()?;
+                return Ok(mapping_with_eligibility(record, known_at));
+            }
+            return Err(StoreError::InvalidNipEntityInstrumentMapping);
+        }
+        if draft.review_status == "accepted" {
+            let conflict: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM nip_entity_instruments existing WHERE existing.entity_id = ?
+                 AND existing.review_status = 'accepted' AND COALESCE(existing.mapping_lineage_id, existing.mapping_id) <> ?
+                 AND COALESCE(existing.valid_from, TIMESTAMP '1970-01-01') < COALESCE(?, TIMESTAMP '9999-12-31')
+                 AND COALESCE(?, TIMESTAMP '9999-12-31') > COALESCE(existing.valid_from, TIMESTAMP '1970-01-01')
+                 AND existing.known_at <= ?)",
+                params![draft.entity_id, draft.mapping_lineage_id, draft.valid_to, draft.valid_from, known_at], |row| row.get(0))?;
+            if conflict { return Err(StoreError::InvalidNipEntityInstrumentMapping); }
+        }
+        let mapping_id = format!("nip-instrument-mapping-{}", &mapping_hash[7..39]);
+        let evidence_json = serde_json::to_string(&draft.evidence_refs).map_err(StoreError::AcquisitionPayloadSerialization)?;
+        transaction.execute(
+            "INSERT INTO nip_entity_instruments (mapping_id, mapping_lineage_id, revision, entity_id, tradeac_instrument_id, symbol, venue, market, asset_class, instrument_type, review_status, valid_from, valid_to, known_at, supersedes_mapping_id, reviewer, reason, evidence_json, mapping_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![mapping_id, draft.mapping_lineage_id, i64::from(draft.revision), draft.entity_id, draft.tradeac_instrument_id, symbol, draft.venue, draft.market, draft.asset_class, draft.instrument_type, draft.review_status, draft.valid_from, draft.valid_to, known_at, draft.supersedes_mapping_id, draft.reviewer, draft.reason, evidence_json, mapping_hash])?;
+        transaction.commit()?;
+        let record = NipEntityInstrumentRecord { mapping_id, mapping_lineage_id: draft.mapping_lineage_id.clone(), revision: draft.revision, entity_id: draft.entity_id.clone(), tradeac_instrument_id: draft.tradeac_instrument_id.clone(), symbol, venue: draft.venue.clone(), market: draft.market.clone(), asset_class: draft.asset_class.clone(), instrument_type: draft.instrument_type.clone(), review_status: draft.review_status.clone(), valid_from: draft.valid_from, valid_to: draft.valid_to, known_at, supersedes_mapping_id: draft.supersedes_mapping_id.clone(), reviewer: draft.reviewer.clone(), reason: draft.reason.clone(), evidence_refs: draft.evidence_refs.clone(), mapping_hash, eligibility: if draft.review_status == "accepted" { "eligible".into() } else { "blocked".into() }, blocking_reasons: if draft.review_status == "accepted" { Vec::new() } else { vec![format!("review_status:{}", draft.review_status)] } };
+        Ok(record)
+    }
+
     pub fn review_entity_mention(
         &mut self,
         mention_id: &str,
@@ -8049,6 +8218,10 @@ fn apply_migrations_through(
         apply_migration(connection, 31, "podcast_transcription_jobs", MIGRATION_31)?;
         applied_any = true;
     }
+    if current_version < 32 && target_version >= 32 {
+        apply_migration(connection, 32, "nip_entity_instrument_bridge", MIGRATION_32)?;
+        applied_any = true;
+    }
     if applied_any {
         // Migration 0009 rebuilds tables (DROP/RENAME). DuckDB cannot replay
         // those catalog records from a WAL left behind by a crashed process, so
@@ -8762,6 +8935,68 @@ fn acquisition_payload_as_str(value: nip_domain::AcquisitionEvidencePayload) -> 
         nip_domain::AcquisitionEvidencePayload::ItemContent => "item_content",
         nip_domain::AcquisitionEvidencePayload::Transcript => "transcript",
     }
+}
+
+const MAPPING_SELECT: &str = "SELECT mapping_id, COALESCE(mapping_lineage_id, mapping_id), COALESCE(revision, 1), entity_id, tradeac_instrument_id, symbol, venue, COALESCE(market, ''), COALESCE(asset_class, ''), COALESCE(instrument_type, ''), review_status, valid_from, valid_to, known_at, supersedes_mapping_id, reviewer, reason, COALESCE(evidence_json, '[]'), COALESCE(mapping_hash, '') FROM nip_entity_instruments WHERE mapping_id = ?";
+
+#[derive(Debug)]
+struct NipEntityInstrumentRaw {
+    mapping_id: String,
+    mapping_lineage_id: String,
+    revision: i32,
+    entity_id: String,
+    tradeac_instrument_id: String,
+    symbol: String,
+    venue: String,
+    market: String,
+    asset_class: String,
+    instrument_type: String,
+    review_status: String,
+    valid_from: Option<DateTime<Utc>>,
+    valid_to: Option<DateTime<Utc>>,
+    known_at: DateTime<Utc>,
+    supersedes_mapping_id: Option<String>,
+    reviewer: String,
+    reason: String,
+    evidence_json: String,
+    mapping_hash: String,
+}
+
+fn mapping_row(row: &duckdb::Row<'_>) -> duckdb::Result<NipEntityInstrumentRaw> {
+    Ok(NipEntityInstrumentRaw {
+        mapping_id: row.get(0)?, mapping_lineage_id: row.get(1)?, revision: row.get(2)?,
+        entity_id: row.get(3)?, tradeac_instrument_id: row.get(4)?, symbol: row.get(5)?,
+        venue: row.get(6)?, market: row.get(7)?, asset_class: row.get(8)?, instrument_type: row.get(9)?,
+        review_status: row.get(10)?, valid_from: row.get(11)?, valid_to: row.get(12)?, known_at: row.get(13)?,
+        supersedes_mapping_id: row.get(14)?, reviewer: row.get(15)?, reason: row.get(16)?,
+        evidence_json: row.get(17)?, mapping_hash: row.get(18)?,
+    })
+}
+
+fn mapping_with_eligibility(raw: NipEntityInstrumentRaw, as_of: DateTime<Utc>) -> NipEntityInstrumentRecord {
+    let mut blocking_reasons = Vec::new();
+    if raw.review_status != "accepted" { blocking_reasons.push(format!("review_status:{}", raw.review_status)); }
+    if raw.valid_from.is_some_and(|value| value > as_of) { blocking_reasons.push("not_effective_yet".into()); }
+    if raw.valid_to.is_some_and(|value| value <= as_of) { blocking_reasons.push("expired".into()); }
+    let evidence_refs = serde_json::from_str(&raw.evidence_json).unwrap_or_default();
+    NipEntityInstrumentRecord {
+        mapping_id: raw.mapping_id, mapping_lineage_id: raw.mapping_lineage_id, revision: raw.revision.max(0) as u32,
+        entity_id: raw.entity_id, tradeac_instrument_id: raw.tradeac_instrument_id, symbol: raw.symbol,
+        venue: raw.venue, market: raw.market, asset_class: raw.asset_class, instrument_type: raw.instrument_type,
+        review_status: raw.review_status, valid_from: raw.valid_from, valid_to: raw.valid_to, known_at: raw.known_at,
+        supersedes_mapping_id: raw.supersedes_mapping_id, reviewer: raw.reviewer, reason: raw.reason,
+        evidence_refs, mapping_hash: raw.mapping_hash, eligibility: if blocking_reasons.is_empty() { "eligible".into() } else { "blocked".into() },
+        blocking_reasons,
+    }
+}
+
+fn mapping_hash(draft: &NipEntityInstrumentDraft, symbol: &str) -> String {
+    let canonical = format!("{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}",
+        draft.mapping_lineage_id, draft.revision, draft.entity_id, draft.tradeac_instrument_id, symbol,
+        draft.venue, draft.market, draft.asset_class, draft.instrument_type, draft.review_status,
+        draft.valid_from.map(|value| value.to_rfc3339()).unwrap_or_default(), draft.valid_to.map(|value| value.to_rfc3339()).unwrap_or_default(),
+        draft.supersedes_mapping_id.as_deref().unwrap_or_default(), draft.reviewer, draft.reason, draft.evidence_refs.join("\0"));
+    format!("sha256:{}", hex_digest(canonical.as_bytes()))
 }
 
 fn hex_digest(bytes: &[u8]) -> String {
@@ -9538,7 +9773,7 @@ mod tests {
     fn podcast_transcription_jobs_have_canonical_lifecycle_and_safe_deletion() {
         let temp = tempdir().unwrap();
         let mut store = Store::open(temp.path().join("transcription.duckdb")).unwrap();
-        assert_eq!(store.schema_version(), 31);
+        assert_eq!(store.schema_version(), 32);
         assert!(store.has_table("nip_podcast_transcription_jobs").unwrap());
         assert!(store
             .has_table("nip_podcast_transcription_job_events")
@@ -9666,7 +9901,7 @@ mod tests {
             )
             .unwrap();
 
-        assert_eq!(apply_migrations(&mut connection).unwrap(), 31);
+        assert_eq!(apply_migrations(&mut connection).unwrap(), 32);
         let worker: (String, String, String) = connection
             .query_row(
                 "SELECT display_name, worker_config_json, revision_hash
@@ -14066,5 +14301,26 @@ mod tests {
                 .features,
             snapshot.features
         );
+    }
+    #[test]
+    fn nip_entity_instrument_mapping_is_append_only_and_point_in_time() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = Store::open(temp.path().join("nip.duckdb")).unwrap();
+        let known_one = Utc::now() - chrono::Duration::hours(2);
+        let known_two = Utc::now() - chrono::Duration::hours(1);
+        store.connection.execute("INSERT INTO nip_entities (entity_id, entity_kind, display_name, created_by, created_at) VALUES ('nip-entity-acme', 'company', 'Acme', 'test', ?)", params![known_one]).unwrap();
+        let master = NipSymbolMasterBoundary { symbol: "ACME".into(), market: "US".into(), exchange: "NASDAQ".into(), asset_class: "equity".into(), instrument_type: "common_stock".into(), tradable: true, status: "active".into() };
+        let draft = NipEntityInstrumentDraft { mapping_lineage_id: "lineage-acme".into(), revision: 1, entity_id: "nip-entity-acme".into(), tradeac_instrument_id: "tac-us-acme".into(), symbol: "ACME".into(), venue: "NASDAQ".into(), market: "US".into(), asset_class: "equity".into(), instrument_type: "common_stock".into(), review_status: "accepted".into(), valid_from: Some(known_one), valid_to: None, supersedes_mapping_id: None, reviewer: "reviewer".into(), reason: "issuer and listing evidence reviewed".into(), evidence_refs: vec!["event-1#mention-1".into()] };
+        let first = store.record_nip_entity_instrument_decision_at(&draft, &master, known_one).unwrap();
+        assert_eq!(first.eligibility, "eligible");
+        let revision = NipEntityInstrumentDraft { revision: 2, supersedes_mapping_id: Some(first.mapping_id.clone()), reason: "confirmed after exchange review".into(), ..draft.clone() };
+        let second = store.record_nip_entity_instrument_decision_at(&revision, &master, known_two).unwrap();
+        assert_eq!(second.revision, 2);
+        assert_eq!(store.list_nip_entity_instruments(Some("nip-entity-acme"), Some(known_one + chrono::Duration::minutes(1)), false, 20, 0).unwrap().len(), 1);
+        assert_eq!(store.list_nip_entity_instruments(Some("nip-entity-acme"), Some(known_two + chrono::Duration::minutes(1)), true, 20, 0).unwrap().len(), 2);
+        let invalid = NipEntityInstrumentDraft { reason: "".into(), ..revision };
+        assert!(matches!(store.record_nip_entity_instrument_decision_at(&invalid, &master, known_two), Err(StoreError::InvalidNipEntityInstrumentMapping)));
+        let mismatched = NipSymbolMasterBoundary { symbol: "OTHER".into(), ..master };
+        assert!(matches!(store.record_nip_entity_instrument_decision_at(&draft, &mismatched, known_one), Err(StoreError::InvalidNipEntityInstrumentMapping)));
     }
 }

@@ -77,6 +77,40 @@ export interface NipClaim {
   evidence: NipClaimEvidence[]
 }
 
+export interface NipEntityInstrumentMapping {
+  mapping_id: string
+  mapping_lineage_id: string
+  revision: number
+  entity_id: string
+  tradeac_instrument_id: string
+  symbol: string
+  venue: string
+  market: string
+  asset_class: string
+  instrument_type: string
+  review_status: 'pending' | 'accepted' | 'rejected' | string
+  valid_from: string | null
+  valid_to: string | null
+  known_at: string
+  supersedes_mapping_id: string | null
+  reviewer: string
+  reason: string
+  evidence_refs: string[]
+  mapping_hash: string
+  eligibility: 'eligible' | 'blocked' | string
+  blocking_reasons: string[]
+}
+
+export interface NipSymbolMasterBoundary {
+  symbol: string
+  market: string
+  exchange: string
+  asset_class: string
+  instrument_type: string
+  tradable: boolean
+  status: string
+}
+
 export type ThesisBasis = 'llm_verified_only' | 'provisional_fast_glance'
 export type ThesisDirection = 'long' | 'short' | 'neutral'
 export type ThesisStatus =

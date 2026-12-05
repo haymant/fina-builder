@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Button } from '../../../components/ui/button'
 import { PanelCard } from '../../shared/components/PanelCard'
+import { narrativeApi } from '../api'
 import { narrativeRepository } from '../repository'
+import type { NipEntityInstrumentMapping } from '../types'
 import type { ScraperEntityRow, SymbolFeatures } from '../scraperTypes'
 import { formatNumber, reviewStatusLabel, tierLabel } from '../thesisGates'
 
@@ -34,6 +36,9 @@ export function EntitiesView({ asOf, initialEntity }: { asOf: string | null; ini
   const [selectedId, setSelectedId] = useState<string | null>(initialEntity ?? null)
   const [detail, setDetail] = useState<EntityDetail | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
+  const [mappings, setMappings] = useState<NipEntityInstrumentMapping[]>([])
+  const [mappingError, setMappingError] = useState<string | null>(null)
+  const [mappingHistory, setMappingHistory] = useState(false)
 
   const load = useCallback(async () => {
     if (!asOf) {
@@ -55,6 +60,16 @@ export function EntitiesView({ asOf, initialEntity }: { asOf: string | null; ini
   }, [asOf])
 
   useEffect(() => { void load() }, [load])
+  const loadMappings = useCallback(async () => {
+    try {
+      setMappingError(null)
+      setMappings(await narrativeApi.listNipEntityInstruments({ asOf: asOf ?? undefined, includeHistory: mappingHistory }))
+    } catch (reason) {
+      setMappingError(reason instanceof Error ? reason.message : 'The canonical NIP mapping API could not be reached.')
+      setMappings([])
+    }
+  }, [asOf, mappingHistory])
+  useEffect(() => { void loadMappings() }, [loadMappings])
   // initialEntity may be a FIBO id (fibo:NVDA) or a ticker (NVDA) — the
   // Watchlist rail navigates by ticker.
   useEffect(() => {
@@ -120,6 +135,12 @@ export function EntitiesView({ asOf, initialEntity }: { asOf: string | null; ini
             </table>
           </div>
         ) : <div className="narrative-empty" data-testid="entities-no-rows"><p>No fina-scraper entity rows in the last 24h at this as_of.</p><span>This view reads the fina-scraper lake, not the NIP claim ledger. Run the configured fina-scraper source profile for this source, then refresh; remote LLM consent is not required for the lake’s deterministic entity extraction.</span></div>}
+      </PanelCard>
+      <PanelCard title="NIP entity → TAC security mapping" subtitle="Canonical NIP crosswalk · separate from fina-scraper entity aggregation and from narrative feature exports" collapsible={false} bodyClassName="narrative-card-body" actions={<div className="flex gap-2"><Button variant="outline" size="sm" onClick={() => setMappingHistory((value) => !value)}>{mappingHistory ? 'Current revisions' : 'Show history'}</Button><Button variant="outline" size="sm" onClick={() => void loadMappings()}>Refresh</Button></div>}>
+        <p className="mb-2 text-[10px] text-muted">Only an explicit reviewed decision with a TAC symbol-master boundary can become eligible. Surface names, canonical hints and ticker hints are never used to guess a mapping. This queue is point-in-time at <code>{asOf ?? 'now'}</code>.</p>
+        {mappingError ? <div className="narrative-empty" data-testid="nip-mapping-error"><p>{mappingError}</p><span>Mappings remain fail-closed until the canonical NIP sidecar is available.</span></div>
+        : mappings.length ? <div className="space-y-2" data-testid="nip-mapping-queue">{mappings.map((mapping) => <article className="evidence-card" key={`${mapping.mapping_lineage_id}-${mapping.revision}`} data-testid={`nip-mapping-${mapping.mapping_id}`}><div className="flex flex-wrap items-center justify-between gap-2"><strong className="text-xs text-main">{mapping.entity_id} → {mapping.symbol || 'no symbol'}</strong><div className="flex gap-1"><span className="narrative-chip">{mapping.review_status}</span><span className="narrative-chip">{mapping.eligibility}</span><span className="narrative-chip">lineage {mapping.mapping_lineage_id} · v{mapping.revision}</span></div></div><p className="mt-1 text-[10px] text-muted">{mapping.market || '—'} · venue/exchange {mapping.venue || '—'} · {mapping.asset_class || '—'} / {mapping.instrument_type || '—'} · known {formatDate(mapping.known_at)}</p><p className="mt-1 text-[10px] text-main">Reviewer: {mapping.reviewer || '—'} · reason: {mapping.reason || '—'}</p>{mapping.evidence_refs.length ? <p className="mt-1 text-[10px] text-muted">Evidence: {mapping.evidence_refs.join(' · ')}</p> : <p className="mt-1 text-[10px] text-amber-700">No evidence references recorded.</p>}{mapping.blocking_reasons.length ? <p className="mt-1 text-[10px] text-amber-700" role="status">Blocked: {mapping.blocking_reasons.join(', ')}</p> : null}</article>)}</div>
+        : <div className="narrative-empty" data-testid="nip-mapping-empty"><p>No NIP instrument mapping decisions are recorded.</p><span>Unresolved and ambiguous entities remain excluded from TAC exports until a reviewer records an evidence-backed decision through the mapping API.</span></div>}
       </PanelCard>
       {selected ? (
         <PanelCard title={`Entity — ${selected.entity_text ?? selected.entity}`} subtitle="Sentiment trend, top claims, co-entities, symbol features at the decision as_of" collapsible={false} bodyClassName="narrative-card-body" actions={<Button variant="ghost" size="sm" onClick={() => setSelectedId(null)}>Close</Button>}>

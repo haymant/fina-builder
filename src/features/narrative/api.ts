@@ -1,6 +1,6 @@
 import { nip } from '../../api/nipTransport'
 import { toSnakeKeys } from '../../api/keyCase'
-import type { NipAcquisitionJob, NipAcquisitionSourceBinding, NipAcquisitionSubmission, NipEvent } from './types'
+import type { NipAcquisitionJob, NipAcquisitionSourceBinding, NipAcquisitionSubmission, NipEntityInstrumentMapping, NipEvent, NipSymbolMasterBoundary } from './types'
 import type { NipAgentNarrativeGraphImport, NipAsrStatus, NipBacktestEvidence, NipCapabilities, NipClaim, NipComfyWorkspaceReport, NipEditorialCandidate, NipEditorialReviewAudit, NipEpisodeEventLookup, NipEmbeddingManifest, NipEpisodePage, NipEtfMapping, NipEventSearchPage, NipExtractionStatus, NipHealth, NipMediaArtifact, NipNarrativeCluster, NipNarrativeGraph, NipNarrativeSignalSnapshot, NipPodcastEpisode, NipPodcastSubscription, NipProviderConsent, NipProviderStatus, NipResourceStatus, NipSemanticResult, NipSource, NipSourceKind, NipSourceState, NipThesis, NipTranscript, NipTranscriptionJob } from './types'
 
 function fromTransport<T>(value: unknown): T {
@@ -69,6 +69,21 @@ export const narrativeApi = {
       limit: args.limit ?? 50,
     }).then((value) => fromTransport<NipEventSearchPage>(value)),
   listClaims: () => nip.callTool('list_claims').then((value) => fromTransport<NipClaim[]>(value)),
+  listNipEntityInstruments: (args: { entityId?: string; asOf?: string; includeHistory?: boolean; limit?: number; offset?: number } = {}) =>
+    nip.callTool('list_nip_entity_instruments', {
+      entity_id: args.entityId,
+      as_of: args.asOf,
+      include_history: args.includeHistory ?? false,
+      limit: args.limit ?? 100,
+      offset: args.offset ?? 0,
+    }).then((value) => fromTransport<NipEntityInstrumentMapping[]>(value)),
+  recordNipEntityInstrumentDecision: (args: { mappingLineageId: string; revision: number; entityId: string; tradeacInstrumentId: string; symbol: string; venue: string; market: string; assetClass: string; instrumentType: string; reviewStatus: 'pending' | 'accepted' | 'rejected'; validFrom?: string | null; validTo?: string | null; supersedesMappingId?: string | null; reviewer: string; reason: string; evidenceRefs?: string[]; symbolMaster: NipSymbolMasterBoundary }) =>
+    nip.callTool('record_nip_entity_instrument_decision', {
+      mapping_lineage_id: args.mappingLineageId, revision: args.revision, entity_id: args.entityId, tradeac_instrument_id: args.tradeacInstrumentId,
+      symbol: args.symbol, venue: args.venue, market: args.market, asset_class: args.assetClass, instrument_type: args.instrumentType,
+      review_status: args.reviewStatus, valid_from: args.validFrom, valid_to: args.validTo, supersedes_mapping_id: args.supersedesMappingId,
+      reviewer: args.reviewer, reason: args.reason, evidence_refs: args.evidenceRefs ?? [], symbol_master: args.symbolMaster,
+    }).then((value) => fromTransport<NipEntityInstrumentMapping>(value)),
   listPodcastSubscriptions: () => nip.callTool('list_podcast_subscriptions').then((value) => fromTransport<NipPodcastSubscription[]>(value)),
   refreshDuePodcastFeeds: () => nip.callTool('refresh_podcast_feeds').then((value) => fromTransport<{ results: Array<Record<string, unknown>> }>(value)),
   listPodcastEpisodes: (sourceId: string) => nip.callTool('list_podcast_episodes', { source_id: sourceId }).then((value) => fromTransport<NipPodcastEpisode[]>(value)),
