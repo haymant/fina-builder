@@ -154,6 +154,38 @@ impl Store {
         let revision_hash = hash_json(&normalized_draft)?;
         let transaction = self.connection.transaction()?;
         validate_worker_sources(&transaction, &normalized_draft.sources)?;
+        for source in normalized_draft
+            .sources
+            .iter()
+            .filter(|source| source.enabled)
+        {
+            let rights_status: String = transaction.query_row(
+                "SELECT rights_status FROM nip_sources WHERE source_id = ?",
+                params![source.source_id],
+                |row| row.get(0),
+            )?;
+            match rights_status.as_str() {
+                "approved" => {}
+                "unreviewed" => {
+                    let statement = format!(
+                        "Worker '{}' selected this source profile for acquisition at {}; selection records user intent and is treated as approval.",
+                        draft.worker_id,
+                        now.to_rfc3339()
+                    );
+                    transaction.execute(
+                        "UPDATE nip_sources SET rights_status = 'approved',
+                            rights_statement = CASE
+                                WHEN rights_statement IS NULL OR TRIM(rights_statement) = ''
+                                  OR lower(TRIM(rights_statement)) = 'pending source rights review'
+                                THEN ? ELSE rights_statement || chr(10) || ? END,
+                            updated_at = ?
+                         WHERE source_id = ? AND rights_status = 'unreviewed'",
+                        params![statement, statement, now, source.source_id],
+                    )?;
+                }
+                _ => return Err(StoreError::AcquisitionBindingRejected),
+            }
+        }
         let current: Option<(String, Option<DateTime<Utc>>)> = transaction
             .query_row(
                 "SELECT revision_hash, archived_at FROM fina_workers WHERE worker_id = ?",
@@ -921,5 +953,48 @@ mod tests {
             ),
             Ok(_)
         ));
+    }
+
+    #[test]
+    fn saving_worker_records_selection_intent_without_overriding_blocked_rights() {
+        let temp = tempdir().unwrap();
+        let mut store = Store::open(temp.path().join("worker-rights.duckdb")).unwrap();
+        let now: DateTime<Utc> = "2026-12-06T00:00:00Z".parse().unwrap();
+        source(&mut store, "source-a", now);
+        source(&mut store, "source-b", now);
+        store.connection.execute(
+            "UPDATE nip_sources SET rights_status = 'unreviewed', rights_statement = 'pending source rights review' WHERE source_id = 'source-a'",
+            [],
+        ).unwrap();
+        store.connection.execute(
+            "UPDATE nip_sources SET rights_status = 'blocked', rights_statement = 'explicitly blocked' WHERE source_id = 'source-b'",
+            [],
+        ).unwrap();
+
+        store
+            .save_fina_worker(&draft("worker-a", &["source-a"]), None, "create-a", now)
+            .unwrap();
+        let (status, statement): (String, String) = store.connection.query_row(
+            "SELECT rights_status, rights_statement FROM nip_sources WHERE source_id = 'source-a'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!(status, "approved");
+        assert!(statement.contains("worker-a"));
+        assert!(statement.contains("selection records user intent"));
+
+        assert!(matches!(
+            store.save_fina_worker(&draft("worker-b", &["source-b"]), None, "create-b", now),
+            Err(StoreError::AcquisitionBindingRejected)
+        ));
+        let status: String = store
+            .connection
+            .query_row(
+                "SELECT rights_status FROM nip_sources WHERE source_id = 'source-b'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "blocked");
     }
 }

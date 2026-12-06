@@ -49,7 +49,7 @@ describe('UnifiedWorkersView', () => {
     fireEvent.change(screen.getByLabelText('Worker ID'), { target: { value: 'ttu-worker' } })
     fireEvent.change(screen.getByLabelText('Display name'), { target: { value: 'TTU Worker' } })
     fireEvent.click(screen.getByTestId('worker-source-toptradersunplugged'))
-    expect(screen.getByText(/does not approve access or retention rights/)).toBeInTheDocument()
+    expect(screen.getByText(/no separate rights-approval step is required/)).toBeInTheDocument()
     fireEvent.click(screen.getAllByRole('button', { name: 'Create worker' })[1])
 
     await waitFor(() => expect(screen.queryByTestId('worker-form')).not.toBeInTheDocument())

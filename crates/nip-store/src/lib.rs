@@ -2167,11 +2167,19 @@ impl Store {
             return Err(StoreError::InvalidAcquisitionPayload);
         }
         let item = &batch.items[0];
+        let (expected_source_type, expected_source_kind) = match expected_worker_kind {
+            "podcast" => ("podcast", "podcast"),
+            "rss" => ("other", "web"),
+            _ => return Err(StoreError::InvalidAcquisitionPayload),
+        };
         if item.source_id.as_str() != expected_source_id
             || item.worker_source_key != worker_site_id
-            || expected_worker_kind != "podcast"
             || expected_worker_locator.trim().is_empty()
             || expected_source_locator.trim().is_empty()
+            || (expected_worker_kind == "rss"
+                && item.content_kind != AcquisitionContentKind::Article)
+            || (expected_worker_kind == "podcast"
+                && item.content_kind == AcquisitionContentKind::Article)
             || item.content_kind == AcquisitionContentKind::Filing
             || !item.features.is_empty()
             || batch.completed_at > received_at
@@ -2230,11 +2238,16 @@ impl Store {
                 FROM nip_sources s
                 LEFT JOIN nip_source_registry_overlay o ON o.source_id = s.source_id
                 WHERE s.source_id = ?
-                  AND s.source_type = 'podcast' AND s.source_kind = 'podcast'
+                  AND s.source_type = ? AND s.source_kind = ?
                   AND s.rights_status = 'approved' AND COALESCE(o.state, s.state) = 'active'
                   AND COALESCE(o.locator, s.locator) = ?
             )",
-            params![expected_source_id, expected_source_locator],
+            params![
+                expected_source_id,
+                expected_source_type,
+                expected_source_kind,
+                expected_source_locator
+            ],
             |row| row.get(0),
         )?;
         if !authorized {
@@ -2489,11 +2502,19 @@ impl Store {
             return Err(StoreError::InvalidAcquisitionPayload);
         }
         let item = &batch.items[0];
+        let (expected_source_type, expected_source_kind) = match expected_worker_kind {
+            "podcast" => ("podcast", "podcast"),
+            "rss" => ("other", "web"),
+            _ => return Err(StoreError::InvalidAcquisitionPayload),
+        };
         if item.source_id.as_str() != expected_source_id
             || item.worker_source_key != worker_site_id
-            || expected_worker_kind != "podcast"
             || expected_worker_locator.trim().is_empty()
             || expected_source_locator.trim().is_empty()
+            || (expected_worker_kind == "rss"
+                && item.content_kind != AcquisitionContentKind::Article)
+            || (expected_worker_kind == "podcast"
+                && item.content_kind == AcquisitionContentKind::Article)
             || item.content_kind == AcquisitionContentKind::Filing
             || !item.features.is_empty()
             || batch.completed_at > received_at
@@ -2559,11 +2580,16 @@ impl Store {
                 SELECT 1 FROM nip_sources s
                 LEFT JOIN nip_source_registry_overlay o ON o.source_id = s.source_id
                 WHERE s.source_id = ?
-                  AND s.source_type = 'podcast' AND s.source_kind = 'podcast'
+                  AND s.source_type = ? AND s.source_kind = ?
                   AND s.rights_status = 'approved' AND COALESCE(o.state, s.state) = 'active'
                   AND COALESCE(o.locator, s.locator) = ?
             )",
-            params![expected_source_id, expected_source_locator],
+            params![
+                expected_source_id,
+                expected_source_type,
+                expected_source_kind,
+                expected_source_locator
+            ],
             |row| row.get(0),
         )?;
         if !authorized {
@@ -14210,6 +14236,34 @@ mod tests {
         ingest_fixture(&mut store, &batch, now).unwrap();
         assert_eq!(table_count(&store, "nip_events"), 1);
         assert_eq!(table_count(&store, "nip_acquisition_items"), 1);
+    }
+
+    #[test]
+    fn rss_article_item_ingests_against_an_approved_web_source_without_a_binding() {
+        let (_temp, mut store, now) = acquisition_fixture_store();
+        store.connection.execute(
+            "UPDATE nip_sources SET source_type = 'other', source_kind = 'web', display_name = 'Fixture RSS source' WHERE source_id = 'fixture-source'",
+            [],
+        ).unwrap();
+        let mut batch =
+            acquisition_fixture_batch(now, "A sufficiently detailed fixture RSS article summary.");
+        batch.items[0].transcript = None;
+        batch.items[0].content_kind = AcquisitionContentKind::Article;
+        batch.items[0].source_url = "https://fixture.test/articles/one".into();
+        store
+            .ingest_acquisition_item(
+                &batch,
+                "fixture-site",
+                "fixture-source",
+                "rss",
+                "https://fixture.test/feed.xml",
+                "https://fixture.test/feed.xml",
+                now,
+            )
+            .unwrap();
+        assert_eq!(table_count(&store, "nip_events"), 1);
+        assert_eq!(table_count(&store, "nip_acquisition_items"), 1);
+        assert!(store.acquisition_binding("fixture-site").unwrap().is_none());
     }
 
     #[test]
