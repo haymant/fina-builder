@@ -10,6 +10,12 @@ import { AddSourceForm, EditSourceForm, KIND_LABELS, kindLabel } from './SourceR
 import { scraperApi } from '../scraperApi'
 
 const FAVOURITES_KEY = 'fina.nip.source-favourites.v1'
+const SOURCE_FILTER_KEY = 'fina.nip.source-filter.v1'
+const BUNDLED_SITE_CONFIGS = import.meta.glob<string>('../../../../modules/fina-scraper/sites/*.{yaml,yml}', {
+  eager: true,
+  query: '?raw',
+  import: 'default',
+})
 
 function parseCompleteSiteConfig(text: string): string {
   let parsed: unknown
@@ -61,6 +67,45 @@ function kindGroupOf(kind: NipSourceKind): string {
 type SourceFilter = 'all' | 'active' | 'paused' | 'errors' | 'removed'
 type SourceSort = 'name' | 'last-checked' | 'errors'
 
+function loadSourceFilter(): SourceFilter {
+  try {
+    const saved = localStorage.getItem(SOURCE_FILTER_KEY)
+    return saved === 'all' || saved === 'active' || saved === 'paused' || saved === 'errors' || saved === 'removed' ? saved : 'all'
+  } catch {
+    return 'all'
+  }
+}
+
+function bundledSiteInventory(): ScraperSiteInventory[] {
+  return Object.values(BUNDLED_SITE_CONFIGS).flatMap((yaml) => {
+    try {
+      const config = safeLoad(yaml)
+      if (!config || typeof config !== 'object' || Array.isArray(config)) return []
+      const values = config as Record<string, unknown>
+      const discovery = values.discovery && typeof values.discovery === 'object' && !Array.isArray(values.discovery)
+        ? values.discovery as Record<string, unknown>
+        : {}
+      if (typeof values.id !== 'string' || typeof values.name !== 'string' || typeof values.kind !== 'string') return []
+      const feedUrl = discovery.feed_url ?? discovery.rss
+      return [{
+        site_id: values.id,
+        display_name: values.name,
+        kind: values.kind,
+        enabled: values.enabled === true,
+        poll_interval_min: typeof discovery.poll_interval_min === 'number' ? discovery.poll_interval_min : 60,
+        feed_url: typeof feedUrl === 'string' ? feedUrl : null,
+        source_seed_status: 'bundled_template',
+        schedule_seed_status: 'not_reported',
+        credential_status: 'not_reported',
+      }]
+    } catch {
+      return []
+    }
+  }).sort((a, b) => a.site_id.localeCompare(b.site_id))
+}
+
+const BUNDLED_SITE_INVENTORY = bundledSiteInventory()
+
 function formatDate(value: string | null | undefined): string {
   if (!value) return '—'
   const date = new Date(value)
@@ -91,7 +136,7 @@ export function SourcesView({
   onChanged: () => Promise<void>
 }) {
   const [search, setSearch] = useState('')
-  const [filter, setFilter] = useState<SourceFilter>('all')
+  const [filter, setFilter] = useState<SourceFilter>(loadSourceFilter)
   const [sort, setSort] = useState<SourceSort>('name')
   const [favourites, setFavourites] = useState<Set<string>>(loadFavourites)
   const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -107,6 +152,10 @@ export function SourcesView({
   const [profileBusy, setProfileBusy] = useState(false)
   const [profileMessage, setProfileMessage] = useState<string | null>(null)
   const [profileMessageIsError, setProfileMessageIsError] = useState(false)
+  const displayedSiteInventory = useMemo(
+    () => scraperInventoryKnown ? siteInventory : BUNDLED_SITE_INVENTORY,
+    [scraperInventoryKnown, siteInventory],
+  )
 
   const startCreateProfile = () => {
     setProfileEditId('__new__')
@@ -127,14 +176,17 @@ export function SourcesView({
     () => new Map(subscriptions.map((subscription) => [subscription.source_id, subscription])),
     [subscriptions],
   )
+  useEffect(() => {
+    try { localStorage.setItem(SOURCE_FILTER_KEY, filter) } catch { /* filter preference is optional */ }
+  }, [filter])
   const ownershipBySource = useMemo(() => new Map(sources.map((source) => [source.source_id, narrativeRepository.resolveSourceOwnership({
     source,
     subscription: subscriptionBySource.get(source.source_id),
     scraperSchedules,
-    scraperSites: siteInventory,
+    scraperSites: displayedSiteInventory,
     scraperInventoryKnown,
-  })])), [sources, subscriptionBySource, scraperSchedules, siteInventory, scraperInventoryKnown])
-  const bindingCandidateSiteCount = siteInventory.filter((site) => site.kind === 'podcast' && site.enabled).length
+  })])), [sources, subscriptionBySource, scraperSchedules, displayedSiteInventory, scraperInventoryKnown])
+  const bindingCandidateSiteCount = displayedSiteInventory.filter((site) => site.kind.toLowerCase() === 'podcast' && site.enabled).length
   useEffect(() => { saveFavourites(favourites) }, [favourites])
 
   const openProfileEditor = async (siteId: string) => {
@@ -367,7 +419,7 @@ export function SourcesView({
             {collapsedGroups.has(group.id) ? null : (
               <div className="mt-2 overflow-x-auto">
                 <table className="narrative-table narrative-table-fixed narrative-source-table" data-testid={`sources-table-${group.id}`}>
-                  <thead><tr><th aria-label="Select" /><th aria-label="Favourite" /><th>Name</th><th>Kind</th><th>Product authority</th><th>NIP state</th><th>NIP subscription health</th><th>NIP events</th><th>NIP episodes</th><th>Last checked</th><th>Next poll</th><th>Poll interval</th><th>Per-scan</th><th>Topics</th></tr></thead>
+                  <thead><tr><th aria-label="Select" /><th aria-label="Favourite" /><th>Name</th><th>Kind</th><th>Product authority</th><th>NIP state</th><th>NIP subscription health</th><th>NIP events</th><th>NIP episodes</th><th>Last checked</th><th>Next poll</th><th>Poll interval</th><th>Per-scan</th><th>Topics</th><th>Actions</th></tr></thead>
                   <tbody>
                     {group.rows.map((source) => {
                       const subscription = subscriptionBySource.get(source.source_id)
@@ -379,7 +431,7 @@ export function SourcesView({
                         <tr key={source.source_id} data-testid={`source-table-row-${source.source_id}`} data-source-origin={ownership.persistedOrigin} data-native-reference={JSON.stringify(ownership.reference)} onClick={() => openSourceEditor(source.source_id)} className="cursor-pointer">
                           <td onClick={(event) => event.stopPropagation()}><input type="checkbox" aria-label={`Select ${source.display_name}`} checked={selected.has(source.source_id)} onChange={() => toggleSelected(source.source_id)} data-testid={`source-select-${source.source_id}`} /></td>
                           <td onClick={(event) => event.stopPropagation()}><button type="button" aria-label={`Favourite ${source.display_name}`} aria-pressed={favourites.has(source.source_id)} onClick={() => toggleFavourite(source.source_id)} data-testid={`source-favourite-${source.source_id}`}><Star size={13} fill={favourites.has(source.source_id) ? 'currentColor' : 'none'} /></button></td>
-                          <td title={`${source.display_name} · ${source.locator ?? 'No locator'}`}><div className="flex min-w-0 items-start gap-2"><div className="min-w-0 flex-1"><strong className="block truncate text-xs text-main">{source.display_name}</strong><span className="block truncate text-[10px] text-muted" title={source.locator ?? 'No locator'}>{source.locator ?? 'No locator'}</span></div><div className="flex shrink-0 gap-1"><Button type="button" className="shrink-0" size="sm" variant="outline" disabled={source.state === 'removed'} title={source.state === 'removed' ? 'Restore the source before editing' : 'Edit NIP source'} onClick={(event) => { event.stopPropagation(); openSourceEditor(source.source_id) }} aria-label={`Edit ${source.display_name}`} data-testid={`source-edit-${source.source_id}`}>Edit</Button>{source.state !== 'removed' ? <Button type="button" className="shrink-0" size="sm" variant="outline" disabled={busy} title="Mark this source removed while retaining its audit history" onClick={(event) => { event.stopPropagation(); void removeSource(source) }} aria-label={`Remove ${source.display_name}`} data-testid={`source-remove-${source.source_id}`}>Remove</Button> : null}<Button type="button" className="shrink-0" size="sm" variant="outline" disabled={busy || source.event_count > 0} title={source.event_count > 0 ? `Cannot permanently delete: ${source.event_count} retained NIP event${source.event_count === 1 ? '' : 's'} refer to this source. Use Remove to archive it.` : 'Permanently delete this source and its subscription'} onClick={(event) => { event.stopPropagation(); void deleteSource(source) }} aria-label={`Delete ${source.display_name}`} data-testid={`source-delete-${source.source_id}`}>Delete</Button></div></div></td>
+                          <td title={`${source.display_name} · ${source.locator ?? 'No locator'}`}><strong className="block truncate text-xs text-main">{source.display_name}</strong><span className="block truncate text-[10px] text-muted" title={source.locator ?? 'No locator'}>{source.locator ?? 'No locator'}</span></td>
                           <td title={kindLabel(source.kind)}>{kindLabel(source.kind)}</td>
                           <td title="NIP"><span className="narrative-chip" data-owner={ownership.owner} data-testid={`source-managed-by-${source.source_id}`}>NIP</span></td>
                           <td title={source.state}><span className="narrative-chip" data-testid={`source-state-${source.source_id}`}>{source.state}</span></td>
@@ -391,6 +443,7 @@ export function SourcesView({
                           <td title={`${source.poll_interval_minutes} min`}>{source.poll_interval_minutes} min</td>
                           <td title={`${source.per_scan_limit}/scan`}>{source.per_scan_limit}/scan</td>
                           <td title={source.topics.join(' · ') || '—'}>{source.topics.join(' · ') || '—'}</td>
+                          <td onClick={(event) => event.stopPropagation()}><div className="flex gap-1"><Button type="button" className="shrink-0" size="sm" variant="outline" disabled={source.state === 'removed'} title={source.state === 'removed' ? 'Restore the source before editing' : 'Edit NIP source'} onClick={() => openSourceEditor(source.source_id)} aria-label={`Edit ${source.display_name}`} data-testid={`source-edit-${source.source_id}`}>Edit</Button>{source.state !== 'removed' ? <Button type="button" className="shrink-0" size="sm" variant="outline" disabled={busy} title="Mark this source removed while retaining its audit history" onClick={() => void removeSource(source)} aria-label={`Remove ${source.display_name}`} data-testid={`source-remove-${source.source_id}`}>Remove</Button> : null}<Button type="button" className="shrink-0" size="sm" variant="outline" disabled={busy || source.event_count > 0} title={source.event_count > 0 ? `Cannot permanently delete: ${source.event_count} retained NIP event${source.event_count === 1 ? '' : 's'} refer to this source. Use Remove to archive it.` : 'Permanently delete this source and its subscription'} onClick={() => void deleteSource(source)} aria-label={`Delete ${source.display_name}`} data-testid={`source-delete-${source.source_id}`}>Delete</Button></div></td>
                         </tr>
                       )
                     })}
@@ -408,13 +461,14 @@ export function SourcesView({
       </PanelCard>
       <PanelCard title="Predefined worker profiles" subtitle="Loaded from modules/fina-scraper/sites/*.yaml · CRUD remains available" collapsible={false} bodyClassName="narrative-card-body" actions={<Button type="button" size="sm" onClick={startCreateProfile} data-testid="scraper-profile-create">Create profile</Button>}>
         <p className="text-[10px] text-muted">Each row is a source acquisition template: feed identity, extraction policy, cadence defaults, credentials, and seed status. Select one from Add source to create its approved source and connect it without a second binding screen. Editing still uses strict validation, revision guards, backups, and atomic YAML writes.</p>
-        {(scraperInventoryKnown || siteInventory.length > 0) ? <p className="mt-1 text-[10px] text-muted" data-testid="worker-profile-eligibility">{bindingCandidateSiteCount} of {siteInventory.length} profiles are enabled podcast profiles available for source setup; all profiles remain visible for CRUD and diagnostics.</p> : null}
-        {siteInventory.length ? (
+        {!scraperInventoryKnown ? <p className="mt-1 text-[10px] text-amber-700" role="status" data-testid="scraper-inventory-fallback">The scraper status response omitted its YAML inventory; showing bundled module templates. User-added or archived profiles require a current scraper sidecar to be reflected here.</p> : null}
+        {(scraperInventoryKnown || displayedSiteInventory.length > 0) ? <p className="mt-1 text-[10px] text-muted" data-testid="worker-profile-eligibility">{bindingCandidateSiteCount} of {displayedSiteInventory.length} profiles are enabled podcast profiles available for source setup; all profiles remain visible for CRUD and diagnostics.</p> : null}
+        {displayedSiteInventory.length ? (
           <div className="mt-2 overflow-x-auto">
             <table className="narrative-table narrative-table-fixed narrative-worker-table" data-testid="scraper-site-inventory">
               <thead><tr><th>Site</th><th>Kind</th><th>State</th><th>Interval</th><th>Feed URL</th><th>Source seed</th><th>Schedule seed</th><th>Credentials</th><th>Profile</th></tr></thead>
               <tbody>
-                {siteInventory.map((site) => (
+                {displayedSiteInventory.map((site) => (
                   <tr key={site.site_id} data-testid={`scraper-inventory-row-${site.site_id}`}>
                     <td title={`${site.display_name} · ${site.site_id}`}><strong className="block truncate text-xs text-main">{site.display_name}</strong><span className="block truncate text-[10px] text-muted">{site.site_id}</span></td>
                     <td title={site.kind}><span className="block truncate" title={site.kind}>{site.kind}</span></td>
@@ -453,7 +507,7 @@ export function SourcesView({
         <div className="narrative-dialog-backdrop" data-testid="add-source-dialog" onMouseDown={() => setAddOpen(false)}>
           <div className="narrative-dialog" role="dialog" aria-modal="true" aria-label="Add a source" onMouseDown={(event) => event.stopPropagation()}>
             <div className="narrative-dialog-body">
-              <AddSourceForm scraperSites={siteInventory} onSubmitted={async () => { await onChanged(); setAddOpen(false) }} />
+              <AddSourceForm scraperSites={displayedSiteInventory} onSubmitted={async () => { await onChanged(); setAddOpen(false) }} />
               <Button variant="ghost" size="sm" onClick={() => setAddOpen(false)}>Close</Button>
             </div>
           </div>

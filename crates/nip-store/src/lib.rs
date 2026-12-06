@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use duckdb::{params, Connection, OptionalExt, Transaction};
 use nip_domain::{
     AcquisitionAvailability, AcquisitionBatch, AcquisitionClaim, AcquisitionClaimType,
@@ -133,6 +133,8 @@ pub enum StoreError {
     InvalidNipFeatureRequest,
     #[error("NIP entity instrument mapping request is invalid")]
     InvalidNipEntityInstrumentMapping,
+    #[error("NIP equity export request is invalid")]
+    InvalidNipEquityExport,
     #[error("acquisition payload serialization failed")]
     AcquisitionPayloadSerialization(serde_json::Error),
     #[error("Video project was not found")]
@@ -547,6 +549,97 @@ pub struct NipFeatureSnapshotRecord {
     pub features: Vec<NipFeatureValueRecord>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NipEquityExportPlanRequest {
+    pub symbols: Vec<String>,
+    pub start: NaiveDate,
+    pub end: NaiveDate,
+    pub trading_days: Vec<NaiveDate>,
+    pub market: String,
+    pub as_of: DateTime<Utc>,
+    pub reconstruction: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NipEquityExportPlanMapping {
+    pub symbol: String,
+    pub entity_id: String,
+    pub mapping_id: String,
+    pub mapping_lineage_id: String,
+    pub revision: u32,
+    pub mapping_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NipEquityExportPlan {
+    pub schema: String,
+    pub feature_family: String,
+    pub market: String,
+    pub timeframe: String,
+    pub window: String,
+    pub as_of: DateTime<Utc>,
+    pub reconstruction: bool,
+    pub start: NaiveDate,
+    pub end: NaiveDate,
+    pub trading_days: Vec<NaiveDate>,
+    pub mappings: Vec<NipEquityExportPlanMapping>,
+    pub skipped_symbols: Vec<String>,
+    pub planned_rows: u32,
+    pub diagnostics: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NipEquityFeatureRow {
+    pub t: DateTime<Utc>,
+    pub nip_claim_observation_count_24h: Option<i64>,
+    pub nip_distinct_source_count_24h: Option<i64>,
+    pub nip_positive_claim_count_24h: Option<i64>,
+    pub nip_neutral_claim_count_24h: Option<i64>,
+    pub nip_negative_claim_count_24h: Option<i64>,
+    pub nip_observation_coverage_24h: Option<i8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NipEquityExportFile {
+    pub symbol: String,
+    pub path: String,
+    pub rows: u32,
+    pub columns: Vec<String>,
+    pub sha256: String,
+    pub snapshots: Vec<Value>,
+    pub mapping_revision_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NipEquityExportManifest {
+    pub manifest_version: u32,
+    pub schema: String,
+    pub feature_family: String,
+    pub as_of: DateTime<Utc>,
+    pub market: String,
+    pub timeframe: String,
+    pub window: String,
+    pub snapshot_convention: String,
+    pub snapshot_time: String,
+    pub attachment: String,
+    pub reconstruction: bool,
+    pub definition_set_hash: String,
+    pub mapping_snapshot_hash: String,
+    pub symbols: Vec<String>,
+    pub files: Vec<NipEquityExportFile>,
+    pub skipped_symbols: Vec<String>,
+    pub rows_total: u32,
+    pub diagnostics: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NipEquityExportResult {
+    pub manifest_path: String,
+    pub manifest_sha256: String,
+    pub export_dir: String,
+    pub manifest: NipEquityExportManifest,
+}
+
 /// One local DuckDB ledger. The connection remains owned by the store and is
 /// intentionally not shared with UI or transport code.
 pub struct Store {
@@ -604,7 +697,7 @@ impl Store {
                     .query_row("SELECT COUNT(*) FROM nip_events", [], |row| row.get(0))?;
             let export_path = sql_string_literal(&staging);
             self.connection.execute(
-                &format!("EXPORT DATABASE '{export_path}' (FORMAT PARQUET)"),
+                &format!("EXPORT DATABASE {export_path} (FORMAT PARQUET)"),
                 [],
             )?;
             let (file_count, content_sha256) = snapshot_digest(&staging)?;
@@ -658,7 +751,7 @@ impl Store {
         }
         let connection = Connection::open(database_path)?;
         let snapshot_path = sql_string_literal(snapshot_dir);
-        connection.execute(&format!("IMPORT DATABASE '{snapshot_path}'"), [])?;
+        connection.execute(&format!("IMPORT DATABASE {snapshot_path}"), [])?;
         drop(connection);
         let restored = Self::open(database_path)?;
         let restored_count: u64 =
@@ -2939,6 +3032,308 @@ impl Store {
             records.into_iter().map(|record| mapping_with_eligibility(record, snapshot)).collect()
         })
     }
+
+    /// Validate the PIT inputs for the NIP-native equity export before any
+    /// feature rows or files are materialized. The TAC calendar and symbol
+    /// master remain caller-owned boundaries; this method never guesses them.
+    pub fn plan_nip_equity_feature_export(
+        &self,
+        request: &NipEquityExportPlanRequest,
+    ) -> Result<NipEquityExportPlan, StoreError> {
+        let market = request.market.trim().to_ascii_uppercase();
+        if market != "US"
+            || request.symbols.is_empty()
+            || request.symbols.len() > 200
+            || request.start > request.end
+            || request.trading_days.is_empty()
+            || request.trading_days.windows(2).any(|days| days[0] >= days[1])
+            || request
+                .trading_days
+                .iter()
+                .any(|day| *day < request.start || *day > request.end)
+            || request
+                .trading_days
+                .iter()
+                .any(|day| matches!(day.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun))
+            || request.symbols.iter().any(|symbol| {
+                let normalized = symbol.trim().to_ascii_uppercase();
+                normalized.is_empty()
+                    || normalized.len() > 20
+                    || !normalized
+                        .chars()
+                        .all(|character| character.is_ascii_alphanumeric() || character == '.' || character == '-')
+            })
+        {
+            return Err(StoreError::InvalidNipEquityExport);
+        }
+        let records = self.list_nip_entity_instruments(None, Some(request.as_of), false, 200, 0)?;
+        let mut mappings = Vec::new();
+        let mut skipped_symbols = Vec::new();
+        let mut diagnostics = vec![
+            "feature rows are not written by the planning call".to_owned(),
+            "the next export step must compute per-day snapshots at 09:00 America/New_York and attach them to the prior trading day at 16:00".to_owned(),
+        ];
+        for symbol_raw in &request.symbols {
+            let symbol = symbol_raw.trim().to_ascii_uppercase();
+            let matches: Vec<_> = records
+                .iter()
+                .filter(|record| {
+                    record.symbol == symbol
+                        && record.market == market
+                        && record.review_status == "accepted"
+                        && record.eligibility == "eligible"
+                })
+                .collect();
+            if matches.is_empty() {
+                skipped_symbols.push(symbol);
+                continue;
+            }
+            for record in matches {
+                mappings.push(NipEquityExportPlanMapping {
+                    symbol: record.symbol.clone(),
+                    entity_id: record.entity_id.clone(),
+                    mapping_id: record.mapping_id.clone(),
+                    mapping_lineage_id: record.mapping_lineage_id.clone(),
+                    revision: record.revision,
+                    mapping_hash: record.mapping_hash.clone(),
+                });
+            }
+        }
+        if mappings.is_empty() {
+            diagnostics.push("no accepted point-in-time mapping is available; export must fail closed".to_owned());
+        }
+        Ok(NipEquityExportPlan {
+            schema: "nip-v1".to_owned(),
+            feature_family: "nip".to_owned(),
+            market,
+            timeframe: "1d".to_owned(),
+            window: "24h".to_owned(),
+            as_of: request.as_of,
+            reconstruction: request.reconstruction,
+            start: request.start,
+            end: request.end,
+            trading_days: request.trading_days.clone(),
+            planned_rows: (mappings.len() * request.trading_days.len()) as u32,
+            mappings,
+            skipped_symbols,
+            diagnostics,
+        })
+    }
+
+    /// Materialize the planned NIP rows into NIP-owned staging only. The
+    /// caller supplies the trading calendar; this method never opens a TAC
+    /// path and never writes `family=narr` or the TAC lake.
+    pub fn export_nip_equity_features(
+        &mut self,
+        request: &NipEquityExportPlanRequest,
+        staging_root: impl AsRef<Path>,
+    ) -> Result<NipEquityExportResult, StoreError> {
+        let plan = self.plan_nip_equity_feature_export(request)?;
+        if plan.mappings.is_empty() {
+            return Err(StoreError::InvalidNipEquityExport);
+        }
+        let staging_root = staging_root.as_ref();
+        if staging_root.as_os_str().is_empty() {
+            return Err(StoreError::InvalidSnapshotPath);
+        }
+        let mapping_snapshot_hash = hex_digest(
+            &serde_json::to_vec(&plan.mappings)
+                .map_err(StoreError::AcquisitionPayloadSerialization)?,
+        );
+        let export_key = hex_digest(
+            &serde_json::to_vec(&(request, &mapping_snapshot_hash))
+                .map_err(StoreError::AcquisitionPayloadSerialization)?,
+        );
+        let export_base = staging_root.join("_exports").join("nip-features");
+        let final_dir = export_base.join(format!("export-{}", &export_key[..24]));
+        let manifest_path = final_dir.join("manifest.json");
+        if manifest_path.exists() {
+            let manifest: NipEquityExportManifest = serde_json::from_slice(
+                &fs::read(&manifest_path).map_err(StoreError::SnapshotIo)?,
+            )?;
+            return Ok(NipEquityExportResult {
+                manifest_path: manifest_path.to_string_lossy().into_owned(),
+                manifest_sha256: file_sha256(&manifest_path)?,
+                export_dir: final_dir.to_string_lossy().into_owned(),
+                manifest,
+            });
+        }
+        fs::create_dir_all(&export_base).map_err(StoreError::SnapshotIo)?;
+        let staging = export_base.join(format!(".staging-{}", &export_key[..24]));
+        if staging.exists() {
+            fs::remove_dir_all(&staging).map_err(StoreError::SnapshotIo)?;
+        }
+        fs::create_dir_all(&staging).map_err(StoreError::SnapshotIo)?;
+        let result = (|| {
+            let mut files = Vec::new();
+            let mut diagnostics = plan.diagnostics.clone();
+            let mut definition_hashes = HashSet::new();
+            let mut rows_total = 0u32;
+            let mut mappings_by_symbol: HashMap<String, Vec<&NipEquityExportPlanMapping>> = HashMap::new();
+            for mapping in &plan.mappings {
+                mappings_by_symbol.entry(mapping.symbol.clone()).or_default().push(mapping);
+            }
+            for (symbol, mappings) in mappings_by_symbol {
+                let mut rows = Vec::new();
+                let mut snapshots = Vec::new();
+                for trading_day in &plan.trading_days {
+                    let snapshot_at = new_york_wall_clock_utc(*trading_day, 9)?;
+                    if snapshot_at > plan.as_of {
+                        diagnostics.push(format!("{symbol}: snapshot {snapshot_at} is after as_of and was skipped"));
+                        continue;
+                    }
+                    let previous_day = plan
+                        .trading_days
+                        .iter()
+                        .rev()
+                        .find(|candidate| **candidate < *trading_day)
+                        .copied();
+                    let Some(previous_day) = previous_day else {
+                        diagnostics.push(format!("{symbol}: no prior trading day for {trading_day}; row skipped"));
+                        continue;
+                    };
+                    let attachment = new_york_wall_clock_utc(previous_day, 16)?;
+                    let window_start = snapshot_at - chrono::Duration::hours(24);
+                    let mut totals = [0i64; 5];
+                    let mut all_available = true;
+                    let mut observed = false;
+                    let mut row_definition_hash = None;
+                    for mapping in &mappings {
+                        let snapshot = self.compute_nip_feature_snapshot(
+                            &mapping.entity_id,
+                            window_start,
+                            snapshot_at,
+                            snapshot_at,
+                        )?;
+                        definition_hashes.insert(snapshot.definition_set_hash.clone());
+                        row_definition_hash = Some(snapshot.definition_set_hash.clone());
+                        for (index, key) in [
+                            "nip.claim_observation_count",
+                            "nip.distinct_source_count",
+                            "nip.positive_claim_count",
+                            "nip.neutral_claim_count",
+                            "nip.negative_claim_count",
+                        ]
+                        .iter()
+                        .enumerate()
+                        {
+                            let feature = snapshot.features.iter().find(|feature| feature.feature_key == *key);
+                            if feature.and_then(|feature| feature.value_numeric).is_none() {
+                                all_available = false;
+                            } else {
+                                totals[index] += feature.and_then(|feature| feature.value_numeric).unwrap_or_default() as i64;
+                                observed = true;
+                            }
+                        }
+                    }
+                    rows.push(NipEquityFeatureRow {
+                        t: attachment,
+                        nip_claim_observation_count_24h: all_available.then_some(totals[0]),
+                        nip_distinct_source_count_24h: all_available.then_some(totals[1]),
+                        nip_positive_claim_count_24h: all_available.then_some(totals[2]),
+                        nip_neutral_claim_count_24h: all_available.then_some(totals[3]),
+                        nip_negative_claim_count_24h: all_available.then_some(totals[4]),
+                        nip_observation_coverage_24h: Some(if observed { 1 } else { 0 }),
+                    });
+                    snapshots.push(serde_json::json!({
+                        "trading_day": trading_day.to_string(),
+                        "snapshot_at": snapshot_at.to_rfc3339(),
+                        "t": attachment.to_rfc3339(),
+                        "definition_set_hash": row_definition_hash,
+                    }));
+                }
+                if rows.is_empty() {
+                    diagnostics.push(format!("{symbol}: no rows were eligible at the requested as_of"));
+                    continue;
+                }
+                self.connection.execute(
+                    "CREATE OR REPLACE TEMP TABLE nip_equity_export_rows (t TIMESTAMP, nip_claim_observation_count_24h BIGINT, nip_distinct_source_count_24h BIGINT, nip_positive_claim_count_24h BIGINT, nip_neutral_claim_count_24h BIGINT, nip_negative_claim_count_24h BIGINT, nip_observation_coverage_24h TINYINT)",
+                    [],
+                )?;
+                for row in &rows {
+                    self.connection.execute(
+                        "INSERT INTO nip_equity_export_rows VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        params![
+                            row.t,
+                            row.nip_claim_observation_count_24h,
+                            row.nip_distinct_source_count_24h,
+                            row.nip_positive_claim_count_24h,
+                            row.nip_neutral_claim_count_24h,
+                            row.nip_negative_claim_count_24h,
+                            row.nip_observation_coverage_24h,
+                        ],
+                    )?;
+                }
+                let relative = format!("features/market={}/timeframe=1d/family=nip/symbol={symbol}.parquet", plan.market);
+                let output = staging.join(&relative);
+                if let Some(parent) = output.parent() {
+                    fs::create_dir_all(parent).map_err(StoreError::SnapshotIo)?;
+                }
+                self.connection.execute(
+                    &format!("COPY nip_equity_export_rows TO {} (FORMAT PARQUET, COMPRESSION ZSTD)", sql_string_literal(&output)),
+                    [],
+                )?;
+                let mapping_revision_ids = mappings.iter().map(|mapping| mapping.mapping_id.clone()).collect::<Vec<_>>();
+                files.push(NipEquityExportFile {
+                    symbol: symbol.clone(),
+                    path: relative,
+                    rows: rows.len() as u32,
+                    columns: vec![
+                        "t".into(),
+                        "nip_claim_observation_count_24h".into(),
+                        "nip_distinct_source_count_24h".into(),
+                        "nip_positive_claim_count_24h".into(),
+                        "nip_neutral_claim_count_24h".into(),
+                        "nip_negative_claim_count_24h".into(),
+                        "nip_observation_coverage_24h".into(),
+                    ],
+                    sha256: file_sha256(&output)?,
+                    snapshots,
+                    mapping_revision_ids,
+                });
+                rows_total += rows.len() as u32;
+            }
+            if files.is_empty() {
+                return Err(StoreError::InvalidNipEquityExport);
+            }
+            let mut definition_hashes = definition_hashes.into_iter().collect::<Vec<_>>();
+            definition_hashes.sort();
+            let manifest = NipEquityExportManifest {
+                manifest_version: 1,
+                schema: plan.schema,
+                feature_family: plan.feature_family,
+                as_of: plan.as_of,
+                market: plan.market,
+                timeframe: plan.timeframe,
+                window: plan.window,
+                snapshot_convention: "t_minus_1".into(),
+                snapshot_time: "09:00 America/New_York".into(),
+                attachment: "16:00 America/New_York on previous trading day".into(),
+                reconstruction: plan.reconstruction,
+                definition_set_hash: hex_digest(definition_hashes.join("\0").as_bytes()),
+                mapping_snapshot_hash,
+                symbols: request.symbols.iter().map(|symbol| symbol.trim().to_ascii_uppercase()).collect(),
+                files,
+                skipped_symbols: plan.skipped_symbols,
+                rows_total,
+                diagnostics,
+            };
+            let manifest_path = staging.join("manifest.json");
+            fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?).map_err(StoreError::SnapshotIo)?;
+            fs::rename(&staging, &final_dir).map_err(StoreError::SnapshotIo)?;
+            Ok(NipEquityExportResult {
+                manifest_path: final_dir.join("manifest.json").to_string_lossy().into_owned(),
+                manifest_sha256: file_sha256(&final_dir.join("manifest.json"))?,
+                export_dir: final_dir.to_string_lossy().into_owned(),
+                manifest,
+            })
+        })();
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&staging);
+        }
+        result
+    }
+
     pub fn record_nip_entity_instrument_decision(
         &mut self,
         draft: &NipEntityInstrumentDraft,
@@ -8444,7 +8839,7 @@ fn longest_common_substring(haystack: &[char], needle: &[char]) -> Option<(usize
 }
 
 fn sql_string_literal(path: &Path) -> String {
-    path.to_string_lossy().replace('\'', "''")
+    format!("'{}'", path.to_string_lossy().replace('\'', "''"))
 }
 
 fn snapshot_digest(root: &Path) -> Result<(u64, String), StoreError> {
@@ -9002,6 +9397,33 @@ fn mapping_hash(draft: &NipEntityInstrumentDraft, symbol: &str) -> String {
 fn hex_digest(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn new_york_wall_clock_utc(day: NaiveDate, hour: u32) -> Result<DateTime<Utc>, StoreError> {
+    if hour > 23 {
+        return Err(StoreError::InvalidNipEquityExport);
+    }
+    let second_sunday_march = (1..=14)
+        .filter_map(|day_number| NaiveDate::from_ymd_opt(day.year(), 3, day_number))
+        .find(|date| date.weekday() == chrono::Weekday::Sun)
+        .ok_or(StoreError::InvalidNipEquityExport)?;
+    let first_sunday_november = (1..=7)
+        .filter_map(|day_number| NaiveDate::from_ymd_opt(day.year(), 11, day_number))
+        .find(|date| date.weekday() == chrono::Weekday::Sun)
+        .ok_or(StoreError::InvalidNipEquityExport)?;
+    let daylight = day >= second_sunday_march && day < first_sunday_november;
+    let naive = day
+        .and_hms_opt(hour, 0, 0)
+        .ok_or(StoreError::InvalidNipEquityExport)?;
+    let utc = DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc);
+    Ok(utc + chrono::Duration::hours(if daylight { 4 } else { 5 }))
+}
+
+fn file_sha256(path: &Path) -> Result<String, StoreError> {
+    Ok(format!(
+        "sha256:{}",
+        hex_digest(&fs::read(path).map_err(StoreError::SnapshotIo)?)
+    ))
 }
 
 /// Fingerprint the source item and its derivations while excluding timestamps
@@ -14322,5 +14744,54 @@ mod tests {
         assert!(matches!(store.record_nip_entity_instrument_decision_at(&invalid, &master, known_two), Err(StoreError::InvalidNipEntityInstrumentMapping)));
         let mismatched = NipSymbolMasterBoundary { symbol: "OTHER".into(), ..master };
         assert!(matches!(store.record_nip_entity_instrument_decision_at(&draft, &mismatched, known_one), Err(StoreError::InvalidNipEntityInstrumentMapping)));
+    }
+
+    #[test]
+    fn nip_equity_export_plan_requires_calendar_and_excludes_unmapped_symbols() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = Store::open(temp.path().join("nip.duckdb")).unwrap();
+        let known_at = "2026-12-01T12:00:00Z".parse().unwrap();
+        store
+            .connection
+            .execute(
+                "INSERT INTO nip_entities (entity_id, entity_kind, display_name, created_by, created_at) VALUES ('nip-entity-export', 'company', 'Export Co', 'test', ?)",
+                params![known_at],
+            )
+            .unwrap();
+        let master = NipSymbolMasterBoundary { symbol: "EXPT".into(), market: "US".into(), exchange: "NYSE".into(), asset_class: "equity".into(), instrument_type: "common_stock".into(), tradable: true, status: "active".into() };
+        let draft = NipEntityInstrumentDraft { mapping_lineage_id: "lineage-export".into(), revision: 1, entity_id: "nip-entity-export".into(), tradeac_instrument_id: "tac-us-expt".into(), symbol: "EXPT".into(), venue: "NYSE".into(), market: "US".into(), asset_class: "equity".into(), instrument_type: "common_stock".into(), review_status: "accepted".into(), valid_from: None, valid_to: None, supersedes_mapping_id: None, reviewer: "reviewer".into(), reason: "verified".into(), evidence_refs: vec!["event:export".into()] };
+        store.record_nip_entity_instrument_decision_at(&draft, &master, known_at).unwrap();
+        let request = NipEquityExportPlanRequest { symbols: vec!["EXPT".into(), "MISSING".into()], start: NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(), end: NaiveDate::from_ymd_opt(2026, 12, 4).unwrap(), trading_days: vec![NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(), NaiveDate::from_ymd_opt(2026, 12, 2).unwrap(), NaiveDate::from_ymd_opt(2026, 12, 3).unwrap(), NaiveDate::from_ymd_opt(2026, 12, 4).unwrap()], market: "US".into(), as_of: "2026-12-03T15:00:00Z".parse().unwrap(), reconstruction: false };
+        let plan = store.plan_nip_equity_feature_export(&request).unwrap();
+        assert_eq!(plan.schema, "nip-v1");
+        assert_eq!(plan.planned_rows, 4);
+        assert_eq!(plan.skipped_symbols, vec!["MISSING"]);
+        let exported = store
+            .export_nip_equity_features(&request, temp.path())
+            .unwrap();
+        assert_eq!(exported.manifest.schema, "nip-v1");
+        assert_eq!(exported.manifest.feature_family, "nip");
+        assert_eq!(exported.manifest.rows_total, 2);
+        assert_eq!(exported.manifest.files.len(), 1);
+        assert_eq!(exported.manifest.files[0].snapshots.len(), 2);
+        assert!(exported.manifest.files[0].path.contains("family=nip"));
+        let parquet_path = Path::new(&exported.export_dir).join(&exported.manifest.files[0].path);
+        let parquet_rows: i64 = store
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM read_parquet(?)",
+                params![parquet_path.to_string_lossy().to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(parquet_rows, 2);
+        let repeated = store
+            .export_nip_equity_features(&request, temp.path())
+            .unwrap();
+        assert_eq!(repeated.manifest_sha256, exported.manifest_sha256);
+        assert_eq!(repeated.manifest_path, exported.manifest_path);
+        let mut invalid = request;
+        invalid.trading_days[1] = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        assert!(matches!(store.plan_nip_equity_feature_export(&invalid), Err(StoreError::InvalidNipEquityExport)));
     }
 }

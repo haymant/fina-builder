@@ -42,8 +42,8 @@ const siteInventory: ScraperSiteInventory[] = [
 ]
 const events: NipEvent[] = []
 
-beforeEach(() => vi.clearAllMocks())
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+beforeEach(() => { vi.clearAllMocks(); window.localStorage.clear() })
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); window.localStorage.clear() })
 
 async function renderView(inventory: ScraperSiteInventory[] = siteInventory, inventoryKnown = true, viewSources: NipSource[] = sources) {
   const rendered = render(<SourcesView sources={viewSources} subscriptions={subscriptions} events={events} scraperSchedules={schedules} siteInventory={inventory} scraperInventoryKnown={inventoryKnown} onChanged={vi.fn(async () => {})} />)
@@ -67,6 +67,13 @@ describe('SourcesView (NIP authority)', () => {
     fireEvent.click(screen.getByTestId('add-source-open'))
     expect(screen.getByRole('dialog', { name: 'Add a source' })).toBeTruthy()
     expect(screen.getByLabelText('Start from worker profile')).toBeTruthy()
+  })
+
+  it('shows bundled predefined site YAML when an older status response omits inventory', async () => {
+    await renderView([], false)
+    expect(screen.getByTestId('scraper-inventory-fallback').textContent).toContain('showing bundled module templates')
+    expect(screen.getByTestId('scraper-inventory-row-toptradersunplugged')).toBeTruthy()
+    expect(screen.getByTestId('scraper-inventory-row-reuters-rss').textContent).toContain('bundled template')
   })
 
   it('renders source rows with NIP as the product authority regardless of worker inventory', async () => {
@@ -116,6 +123,7 @@ describe('SourcesView (NIP authority)', () => {
     fireEvent.click(deleteButton)
     await waitFor(() => expect(narrativeApiMock.deleteSource).toHaveBeenCalledWith('local-notes'))
     expect(screen.getByTestId('sources-action-message').textContent).toContain('permanently deleted from NIP')
+    expect(screen.queryByTestId('source-drawer')).toBeNull()
   })
 
   it('disables permanent deletion while retained events reference a source', async () => {
@@ -126,12 +134,19 @@ describe('SourcesView (NIP authority)', () => {
 
   it('removes an event-bearing source directly from its row without checkbox selection', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
-    await renderView()
+    const view = await renderView()
     expect((screen.getByTestId('source-select-ttu-podcast') as HTMLInputElement).checked).toBe(false)
     fireEvent.click(screen.getByTestId('source-remove-ttu-podcast'))
     await waitFor(() => expect(narrativeApiMock.setSourceState).toHaveBeenCalledWith('ttu-podcast', 'removed'))
     expect(screen.getByTestId('sources-action-message').textContent).toContain('TTU Podcast')
     expect(screen.getByTestId('sources-action-message').textContent).toContain('marked removed')
+    await waitFor(() => expect(window.localStorage.getItem('fina.nip.source-filter.v1')).toBe('active'))
+    const removedSource = { ...sources.find((source) => source.source_id === 'ttu-podcast')!, state: 'removed' as const }
+    const restartedSources = sources.map((source) => source.source_id === removedSource.source_id ? removedSource : source)
+    view.unmount()
+    await renderView(siteInventory, true, restartedSources)
+    expect(screen.getByTestId('sources-filter-active').getAttribute('aria-pressed')).toBe('true')
+    expect(screen.queryByTestId('source-table-row-ttu-podcast')).toBeNull()
   })
 
   it('keeps Edit beside the source name and truncates long table values with hover titles', async () => {
@@ -239,6 +254,7 @@ describe('SourcesView (NIP authority)', () => {
 
   it('handles a legacy response with no YAML inventory', async () => {
     await renderView([], false)
-    expect(screen.getByTestId('scraper-inventory-empty').textContent).toContain('older sidecar')
+    expect(screen.getByTestId('scraper-inventory-fallback').textContent).toContain('showing bundled module templates')
+    expect(screen.getByTestId('scraper-inventory-row-toptradersunplugged')).toBeTruthy()
   })
 })
