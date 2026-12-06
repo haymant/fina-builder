@@ -76,6 +76,13 @@ describe('SourcesView (NIP authority)', () => {
     expect(screen.getByTestId('scraper-inventory-row-reuters-rss').textContent).toContain('bundled template')
   })
 
+  it('shows bundled predefined site YAML when status reports a known but empty inventory', async () => {
+    await renderView([], true)
+    expect(screen.getByTestId('scraper-inventory-fallback').textContent).toContain('returned no YAML sites')
+    expect(screen.getByTestId('scraper-inventory-row-toptradersunplugged')).toBeTruthy()
+    expect(screen.getByTestId('scraper-inventory-row-reuters-rss')).toBeTruthy()
+  })
+
   it('renders source rows with NIP as the product authority regardless of worker inventory', async () => {
     await renderView()
     expect(screen.getByTestId('source-table-row-alpaca-news')).toBeTruthy()

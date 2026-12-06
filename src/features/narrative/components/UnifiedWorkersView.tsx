@@ -1,31 +1,19 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '../../../components/ui/button'
+import { scraperApi, type FinaJob, type FinaWorker } from '../scraperApi'
+import { BUNDLED_SITE_INVENTORY, bundledSiteProfileJson } from '../bundledSiteInventory'
 import type { ScraperSiteInventory } from '../scraperTypes'
 
-type Worker = {
-  worker_id: string
-  display_name: string
-  enabled: boolean
-  schedule: { kind: 'manual' | 'interval' | 'cron'; timezone: string; interval_minutes: number | null; cron_expression: string | null }
-  source_ids: string[]
-  max_items_per_source: number
-  per_source_overrides?: Record<string, unknown>
-  revision: string
-  archived_at: string | null
-}
+type Worker = FinaWorker
+type Job = FinaJob
 type Profile = { source_id: string; enabled: boolean; archived_at: string | null; profile: Record<string, unknown> }
-type JobItem = { source_id: string; state: string; event_id: string | null; safe_error_message?: string | null; error_code?: string | null }
-type Job = { job_id: string; worker_id: string | null; trigger_kind: string; state: string; items: JobItem[]; safe_error_message?: string | null; error_code?: string | null }
-type Page<T> = { items: T[]; next_cursor: string | null }
 
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, { ...init, headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) } })
-  const raw = await response.text()
-  let body: { data?: T; error?: { message?: string } }
-  try { body = JSON.parse(raw) as typeof body }
-  catch { throw new Error(`Unified API returned ${response.status} with a non-JSON response${raw ? `: ${raw.slice(0, 240)}` : ''}`) }
-  if (!response.ok || body.data === undefined) throw new Error(body.error?.message ?? `Unified API returned ${response.status}`)
-  return body.data
+function errorMessage(reason: unknown): string {
+  const detail = reason instanceof Error ? reason.message : String(reason)
+  if (/fetch|ECONNREFUSED|connection|network/i.test(detail)) {
+    return `Cannot reach fina-scraper. The desktop app manages this service through Tauri; for browser development, run \`npm run dev:http\` (\`npm run dev:web\` starts only Vite). ${detail}`
+  }
+  return detail
 }
 
 function idempotencyKey(action: string, workerId: string) {
@@ -33,8 +21,12 @@ function idempotencyKey(action: string, workerId: string) {
 }
 
 export function UnifiedWorkersView({ onOpenEvent, siteInventory = [] }: { onOpenEvent: (eventId: string) => void; siteInventory?: ScraperSiteInventory[] }) {
+  // The parent may pass a freshly allocated [] during unrelated renders.
+  // Depend on the inventory's content so that this does not restart API loads.
+  const inventorySignature = JSON.stringify(siteInventory)
   const [workers, setWorkers] = useState<Worker[]>([])
   const [profiles, setProfiles] = useState<Profile[]>([])
+  const [canonicalProfileIds, setCanonicalProfileIds] = useState<Set<string>>(new Set())
   const [jobs, setJobs] = useState<Job[]>([])
   const [editing, setEditing] = useState<Worker | null>(null)
   const [showForm, setShowForm] = useState(false)
@@ -49,31 +41,50 @@ export function UnifiedWorkersView({ onOpenEvent, siteInventory = [] }: { onOpen
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [pendingDelete, setPendingDelete] = useState<Worker | null>(null)
+  const refreshDelayMs = useRef(15_000)
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (preserveMessage = false) => {
     try {
-      const [workerPage, profileRows, jobPage] = await Promise.all([
-        api<Page<Worker>>('/api/v1/workers?limit=200'),
-        api<Profile[]>('/api/v1/site-profiles'),
-        api<Page<Job>>('/api/v1/jobs?limit=200'),
-      ])
-      setWorkers(workerPage.items)
+      const profileRows = await scraperApi.listCanonicalSiteProfiles().catch(() => [])
       const canonicalProfiles = profileRows.filter((profile) => profile.enabled && !profile.archived_at)
-      const canonicalIds = new Set(canonicalProfiles.map((profile) => profile.source_id))
-      const yamlProfiles: Profile[] = siteInventory
+      const canonicalIds = new Set(profileRows.map((profile) => profile.source_id))
+      setCanonicalProfileIds(canonicalIds)
+      const inventoryById = new Map(BUNDLED_SITE_INVENTORY.map((profile) => [profile.site_id, profile]))
+      for (const profile of siteInventory) inventoryById.set(profile.site_id, profile)
+      const inventory = [...inventoryById.values()]
+      const yamlProfiles: Profile[] = inventory
         .filter((profile) => profile.enabled && !canonicalIds.has(profile.site_id))
         .map((profile) => ({ source_id: profile.site_id, enabled: true, archived_at: null, profile: { id: profile.site_id, name: profile.display_name, kind: profile.kind } }))
       setProfiles([...canonicalProfiles, ...yamlProfiles])
+      const [workerPage, jobPage] = await Promise.all([
+        scraperApi.listWorkers(),
+        scraperApi.listJobs(),
+      ])
+      setWorkers(workerPage.items)
       setJobs(jobPage.items)
-      setMessage('')
-    } catch (reason) { setMessage(reason instanceof Error ? reason.message : String(reason)) }
-  }, [siteInventory])
-  useEffect(() => { void reload() }, [reload])
+      if (!preserveMessage) setMessage('')
+      refreshDelayMs.current = 15_000
+      return true
+    } catch (reason) {
+      if (!preserveMessage) setMessage(errorMessage(reason))
+      refreshDelayMs.current = Math.min(60_000, Math.max(15_000, refreshDelayMs.current * 2))
+      return false
+    }
+  }, [inventorySignature])
   useEffect(() => {
-    // Cron jobs may be inserted after this view's initial fetch, including
-    // when no previously observed job is active. Keep the bounded list fresh.
-    const timer = window.setInterval(() => { void reload() }, 1500)
-    return () => window.clearInterval(timer)
+    // Refresh scheduled jobs without flooding Vite's proxy log when the local
+    // backend is down. Failed requests back off to one retry per minute.
+    let cancelled = false
+    let timer: number | undefined
+    const refresh = async () => {
+      await reload()
+      if (!cancelled) timer = window.setTimeout(() => void refresh(), refreshDelayMs.current)
+    }
+    void refresh()
+    return () => {
+      cancelled = true
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
   }, [reload])
 
   const beginCreate = () => {
@@ -81,6 +92,35 @@ export function UnifiedWorkersView({ onOpenEvent, siteInventory = [] }: { onOpen
   }
   const beginEdit = (worker: Worker) => {
     setEditing(worker); setWorkerId(worker.worker_id); setDisplayName(worker.display_name); setScheduleKind(worker.schedule.kind); setCron(worker.schedule.cron_expression ?? '* * * * *'); setInterval(String(worker.schedule.interval_minutes ?? 60)); setTimezone(worker.schedule.timezone || 'UTC'); setMaxItems(String(worker.max_items_per_source)); setSourceIds(worker.source_ids); setMessage(''); setShowForm(true)
+  }
+  const ensureCanonicalProfile = async (sourceId: string) => {
+    if (canonicalProfileIds.has(sourceId)) return
+    const profileJson = bundledSiteProfileJson(sourceId)
+    if (!profileJson) throw new Error(`No complete bundled SiteConfig is available for ${sourceId}; add it to the canonical site-profile catalog first.`)
+    const profile = JSON.parse(profileJson) as Record<string, unknown>
+    const siteKind = String(profile.kind ?? '')
+    const enabled = profile.enabled === true
+    try {
+      await scraperApi.createCanonicalSiteProfile(profileJson)
+    } catch (createReason) {
+      const createDetail = createReason instanceof Error ? createReason.message : String(createReason)
+      if (!/revision conflict|already exists/i.test(createDetail)) throw createReason
+      // The source may have been registered separately (for example, after
+      // explicit rights confirmation). Attach the YAML-derived profile rather
+      // than attempting to create a duplicate source row.
+      try {
+        await scraperApi.saveCanonicalSiteProfile({
+          sourceId,
+          siteKind,
+          profileSchemaVersion: 1,
+          enabled,
+          profileJson,
+        })
+      } catch (saveReason) {
+        const saveDetail = saveReason instanceof Error ? saveReason.message : String(saveReason)
+        throw new Error(`Could not register ${sourceId} as a canonical source profile. Create failed: ${createDetail}; attach to existing source failed: ${saveDetail}`)
+      }
+    }
   }
   const save = async () => {
     setBusy(true); setMessage('')
@@ -90,23 +130,24 @@ export function UnifiedWorkersView({ onOpenEvent, siteInventory = [] }: { onOpen
       source_ids: sourceIds, max_items_per_source: Number(maxItems), per_source_overrides: {},
     }
     try {
-      if (editing) await api(`/api/v1/workers/${encodeURIComponent(editing.worker_id)}`, { method: 'PATCH', body: JSON.stringify({ expected_revision: editing.revision, idempotency_key: idempotencyKey('update', workerId), worker }) })
-      else await api('/api/v1/workers', { method: 'POST', body: JSON.stringify({ idempotency_key: idempotencyKey('create', workerId), worker }) })
-      setShowForm(false); setMessage(editing ? 'Worker updated.' : 'Worker created.'); await reload()
-    } catch (reason) { setMessage(reason instanceof Error ? reason.message : String(reason)) }
+      for (const sourceId of sourceIds) await ensureCanonicalProfile(sourceId)
+      if (editing) await scraperApi.updateWorker({ workerId: editing.worker_id, expectedRevision: editing.revision, idempotencyKey: idempotencyKey('update', workerId), worker })
+      else await scraperApi.createWorker({ idempotencyKey: idempotencyKey('create', workerId), worker })
+      setShowForm(false); setMessage(editing ? 'Worker updated.' : 'Worker created.'); await reload(true)
+    } catch (reason) { setMessage(errorMessage(reason)) }
     finally { setBusy(false) }
   }
   const runNow = async (worker: Worker) => {
     setBusy(true); setMessage('')
-    try { await api(`/api/v1/workers/${encodeURIComponent(worker.worker_id)}:run`, { method: 'POST', body: JSON.stringify({ expected_revision: worker.revision, idempotency_key: idempotencyKey('manual', worker.worker_id) }) }); setMessage(`Manual run queued for ${worker.worker_id}.`); await reload() }
-    catch (reason) { setMessage(reason instanceof Error ? reason.message : String(reason)) }
+    try { await scraperApi.runWorkerNow({ workerId: worker.worker_id, expectedRevision: worker.revision, idempotencyKey: idempotencyKey('manual', worker.worker_id) }); setMessage(`Manual run queued for ${worker.worker_id}.`); await reload() }
+    catch (reason) { setMessage(errorMessage(reason)) }
     finally { setBusy(false) }
   }
   const archive = async () => {
     if (!pendingDelete) return
     setBusy(true)
-    try { await api(`/api/v1/workers/${encodeURIComponent(pendingDelete.worker_id)}`, { method: 'DELETE', body: JSON.stringify({ expected_revision: pendingDelete.revision, confirm: true }) }); setPendingDelete(null); setMessage('Worker archived. Source profiles and evidence remain unchanged.'); await reload() }
-    catch (reason) { setMessage(reason instanceof Error ? reason.message : String(reason)) }
+    try { await scraperApi.archiveWorker({ workerId: pendingDelete.worker_id, expectedRevision: pendingDelete.revision, confirm: true }); setPendingDelete(null); setMessage('Worker archived. Source profiles and evidence remain unchanged.'); await reload() }
+    catch (reason) { setMessage(errorMessage(reason)) }
     finally { setBusy(false) }
   }
   const workerJobs = (id: string) => jobs.filter((job) => job.worker_id === id)
@@ -116,6 +157,7 @@ export function UnifiedWorkersView({ onOpenEvent, siteInventory = [] }: { onOpen
     <header className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="text-sm font-semibold text-main">Workers &amp; schedules</h2><p className="text-[10px] text-muted">Choose source profiles, define the worker, set manual or scheduled execution, and inspect job history in one place.</p></div><Button type="button" size="sm" onClick={beginCreate} data-testid="worker-create">Create worker</Button></header>
     {message && <p role="status" className="text-xs text-muted">{message}</p>}
     {showForm && <div className="evidence-card space-y-2" data-testid="worker-form">
+      <p className="text-[10px] text-muted">A selected YAML template is added to NIP's canonical source/profile catalog before the worker is saved. This does not approve access or retention rights; acquisition remains blocked until source rights are explicitly reviewed.</p>
       <label className="block text-xs">Worker ID<input className="narrative-input mt-1 w-full" aria-label="Worker ID" value={workerId} disabled={Boolean(editing)} onChange={(event) => setWorkerId(event.target.value)} /></label>
       <label className="block text-xs">Display name<input className="narrative-input mt-1 w-full" aria-label="Display name" value={displayName} onChange={(event) => setDisplayName(event.target.value)} /></label>
       <label className="block text-xs">Schedule type<select className="narrative-input mt-1 w-full" aria-label="Schedule type" value={scheduleKind} onChange={(event) => setScheduleKind(event.target.value as typeof scheduleKind)}><option value="manual">Manual</option><option value="interval">Interval</option><option value="cron">Cron</option></select></label>
@@ -123,7 +165,7 @@ export function UnifiedWorkersView({ onOpenEvent, siteInventory = [] }: { onOpen
       {scheduleKind === 'interval' ? <label className="block text-xs">Interval minutes<input className="narrative-input mt-1 w-full" aria-label="Interval minutes" type="number" min="1" max="1440" value={interval} onChange={(event) => setInterval(event.target.value)} /></label> : null}
       <label className="block text-xs">Timezone<input className="narrative-input mt-1 w-full" aria-label="Timezone" value={timezone} onChange={(event) => setTimezone(event.target.value)} /></label>
       <label className="block text-xs">Max items per source<input className="narrative-input mt-1 w-full" aria-label="Max items per source" type="number" min="1" max="50" value={maxItems} onChange={(event) => setMaxItems(event.target.value)} /></label>
-      <fieldset className="space-y-1"><legend className="text-xs">Enabled source profiles</legend>{profiles.map((profile) => <label key={profile.source_id} className="flex items-center gap-2 text-xs"><input type="checkbox" data-testid={`worker-source-${profile.source_id}`} checked={sourceIds.includes(profile.source_id)} onChange={(event) => setSourceIds((current) => event.target.checked ? [...current, profile.source_id] : current.filter((id) => id !== profile.source_id))} /><span>{String(profile.profile.name ?? profile.source_id)} · {profile.source_id}</span></label>)}</fieldset>
+      <fieldset className="space-y-1"><legend className="text-xs">Enabled source profiles</legend>{profiles.length ? profiles.map((profile) => <label key={profile.source_id} className="flex items-center gap-2 text-xs"><input type="checkbox" data-testid={`worker-source-${profile.source_id}`} checked={sourceIds.includes(profile.source_id)} onChange={(event) => setSourceIds((current) => event.target.checked ? [...current, profile.source_id] : current.filter((id) => id !== profile.source_id))} /><span>{String(profile.profile.name ?? profile.source_id)} · {profile.source_id}</span></label>) : <p className="text-[10px] text-muted" data-testid="worker-profiles-empty">No enabled profiles are available in the canonical catalog or bundled site templates.</p>}</fieldset>
       <div className="flex gap-2"><Button size="sm" disabled={busy || !workerId.trim() || !displayName.trim() || sourceIds.length === 0 || !Number(maxItems)} onClick={() => void save()}>{editing ? 'Save changes' : 'Create worker'}</Button><Button size="sm" variant="ghost" onClick={() => setShowForm(false)}>Cancel</Button></div>
     </div>}
     {workers.length ? <div className="space-y-3">{workers.map((worker) => {

@@ -1113,6 +1113,14 @@ impl NipService {
         Ok(bindings)
     }
 
+    /// Resolve the current profile/source relationship from enabled profile
+    /// configuration and active, rights-approved NIP sources. Historical
+    /// review records are diagnostic only and do not authorize acquisition.
+    pub fn acquisition_profile_matches(&self) -> Result<Vec<AcquisitionSourceBinding>, NipError> {
+        let sources = self.store.sources(true)?;
+        Ok(resolve_source_bindings(&self.config.acquisition_sites(), &sources))
+    }
+
     pub fn ingest_acquisition_batch(
         &mut self,
         worker_site_id: &str,
@@ -1129,15 +1137,15 @@ impl NipService {
         let item = &batch.items[0];
         if item.worker_source_key != worker_site_id {
             return Err(NipError::AcquisitionBatchRejected(
-                "worker source key does not match the reviewed worker profile".to_owned(),
+                "worker source key does not match the selected profile".to_owned(),
             ));
         }
         let binding = self
-            .acquisition_source_bindings()?
+            .acquisition_profile_matches()?
             .into_iter()
             .find(|binding| binding.worker_site_id == worker_site_id)
             .ok_or(NipError::AcquisitionProfileNotFound)?;
-        if !binding.explicit || binding.state != "bound" {
+        if binding.state != "bound" {
             return Err(NipError::AcquisitionBindingEvidenceMismatch);
         }
         let source_id_text = binding
@@ -1200,15 +1208,15 @@ impl NipService {
         let item = &batch.items[0];
         if item.worker_source_key != worker_site_id {
             return Err(NipError::AcquisitionBatchRejected(
-                "worker source key does not match the reviewed worker profile".to_owned(),
+                "worker source key does not match the selected profile".to_owned(),
             ));
         }
         let binding = self
-            .acquisition_source_bindings()?
+            .acquisition_profile_matches()?
             .into_iter()
             .find(|binding| binding.worker_site_id == worker_site_id)
             .ok_or(NipError::AcquisitionProfileNotFound)?;
-        if !binding.explicit || binding.state != "bound" {
+        if binding.state != "bound" {
             return Err(NipError::AcquisitionBindingEvidenceMismatch);
         }
         let source_id_text = binding
@@ -3691,7 +3699,7 @@ mod tests {
     }
 
     #[test]
-    fn typed_worker_ingest_requires_explicit_binding_and_rejects_changed_or_stale_items() {
+    fn typed_worker_ingest_uses_profile_match_and_rejects_changed_or_stale_items() {
         let temp = tempdir().unwrap();
         let root = temp.path();
         let mut config = NipConfig::resolve(
@@ -3798,19 +3806,11 @@ mod tests {
             Err(NipError::AcquisitionBatchRejected(_))
         ));
         assert!(service.store.all_events().unwrap().is_empty());
-        assert!(matches!(
-            service.ingest_acquisition_batch("fixture-site", &batch),
-            Err(NipError::AcquisitionBindingEvidenceMismatch)
-        ));
-        service
-            .bind_acquisition_source(
-                "fixture-site",
-                source_id.clone(),
-                "reviewer@example.test",
-                Some("fixture rights reviewed"),
-                true,
-            )
-            .unwrap();
+        assert!(service
+            .store
+            .acquisition_binding("fixture-site")
+            .unwrap()
+            .is_none());
 
         let first = service
             .ingest_acquisition_batch("fixture-site", &batch)

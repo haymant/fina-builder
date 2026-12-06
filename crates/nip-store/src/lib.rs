@@ -2227,22 +2227,14 @@ impl Store {
         let authorized: bool = transaction.query_row(
             "SELECT EXISTS(
                 SELECT 1
-                FROM nip_acquisition_bindings b
-                JOIN nip_sources s ON s.source_id = b.source_id
+                FROM nip_sources s
                 LEFT JOIN nip_source_registry_overlay o ON o.source_id = s.source_id
-                WHERE b.worker_site_id = ? AND b.source_id = ?
-                  AND b.worker_kind = ? AND b.worker_locator = ? AND b.state = 'bound'
+                WHERE s.source_id = ?
                   AND s.source_type = 'podcast' AND s.source_kind = 'podcast'
                   AND s.rights_status = 'approved' AND COALESCE(o.state, s.state) = 'active'
                   AND COALESCE(o.locator, s.locator) = ?
             )",
-            params![
-                worker_site_id,
-                expected_source_id,
-                expected_worker_kind,
-                expected_worker_locator,
-                expected_source_locator,
-            ],
+            params![expected_source_id, expected_source_locator],
             |row| row.get(0),
         )?;
         if !authorized {
@@ -2564,22 +2556,14 @@ impl Store {
         let transaction = self.connection.transaction()?;
         let authorized: bool = transaction.query_row(
             "SELECT EXISTS(
-                SELECT 1 FROM nip_acquisition_bindings b
-                JOIN nip_sources s ON s.source_id = b.source_id
+                SELECT 1 FROM nip_sources s
                 LEFT JOIN nip_source_registry_overlay o ON o.source_id = s.source_id
-                WHERE b.worker_site_id = ? AND b.source_id = ?
-                  AND b.worker_kind = ? AND b.worker_locator = ? AND b.state = 'bound'
+                WHERE s.source_id = ?
                   AND s.source_type = 'podcast' AND s.source_kind = 'podcast'
                   AND s.rights_status = 'approved' AND COALESCE(o.state, s.state) = 'active'
                   AND COALESCE(o.locator, s.locator) = ?
             )",
-            params![
-                worker_site_id,
-                expected_source_id,
-                expected_worker_kind,
-                expected_worker_locator,
-                expected_source_locator
-            ],
+            params![expected_source_id, expected_source_locator],
             |row| row.get(0),
         )?;
         if !authorized {
@@ -10633,7 +10617,8 @@ mod tests {
     #[test]
     fn canonical_source_site_archive_is_confirmed_revisioned_and_retained() {
         let temp = tempdir().unwrap();
-        let mut store = Store::open(temp.path().join("archive.duckdb")).unwrap();
+        let path = temp.path().join("archive.duckdb");
+        let mut store = Store::open(&path).unwrap();
         let now = "2026-12-02T02:00:00Z".parse().unwrap();
         let profile = store
             .create_fina_source_site(
@@ -10687,6 +10672,12 @@ mod tests {
             ),
             Err(StoreError::FinaSiteProfileAlreadyArchived)
         ));
+        drop(store);
+        let reopened = Store::open(&path).unwrap();
+        assert!(reopened.sources(false).unwrap().is_empty());
+        assert_eq!(reopened.sources(true).unwrap()[0].state, SourceState::Removed);
+        let persisted_profile = reopened.fina_site_profile("archive-site").unwrap().unwrap();
+        assert_eq!(persisted_profile.archived_at, archived.archived_at);
     }
 
     #[test]
@@ -13685,18 +13676,6 @@ mod tests {
                 [],
             )
             .unwrap();
-        store
-            .upsert_acquisition_binding(
-                "fixture-site",
-                "fixture-source",
-                "podcast",
-                "https://fixture.test/feed.xml",
-                "https://fixture.test/feed.xml",
-                "fixture-reviewer",
-                Some("explicit fixture binding"),
-                now,
-            )
-            .unwrap();
         (temp, store, now)
     }
 
@@ -14224,7 +14203,17 @@ mod tests {
     }
 
     #[test]
-    fn unbound_or_rights_unapproved_source_cannot_persist_worker_items() {
+    fn ingestion_does_not_require_a_reviewed_binding_record() {
+        let (_temp, mut store, now) = acquisition_fixture_store();
+        let batch = acquisition_fixture_batch(now, "Episode notes.");
+        assert!(store.acquisition_binding("fixture-site").unwrap().is_none());
+        ingest_fixture(&mut store, &batch, now).unwrap();
+        assert_eq!(table_count(&store, "nip_events"), 1);
+        assert_eq!(table_count(&store, "nip_acquisition_items"), 1);
+    }
+
+    #[test]
+    fn locator_rights_and_source_state_still_gate_worker_item_persistence() {
         let (_temp, mut store, now) = acquisition_fixture_store();
         let batch = acquisition_fixture_batch(now, "Episode notes.");
         assert!(matches!(
@@ -14239,25 +14228,6 @@ mod tests {
             ),
             Err(StoreError::AcquisitionBindingRejected)
         ));
-        store
-            .unbind_acquisition_binding("fixture-site", "reviewer", None, now)
-            .unwrap();
-        assert!(matches!(
-            ingest_fixture(&mut store, &batch, now),
-            Err(StoreError::AcquisitionBindingRejected)
-        ));
-        store
-            .upsert_acquisition_binding(
-                "fixture-site",
-                "fixture-source",
-                "podcast",
-                "https://fixture.test/feed.xml",
-                "https://fixture.test/feed.xml",
-                "fixture-reviewer",
-                None,
-                now,
-            )
-            .unwrap();
         store
             .connection
             .execute(
@@ -14280,19 +14250,6 @@ mod tests {
                 [],
             )
             .unwrap();
-        assert!(matches!(
-            store.upsert_acquisition_binding(
-                "fixture-site",
-                "fixture-source",
-                "podcast",
-                "https://fixture.test/feed.xml",
-                "https://fixture.test/feed.xml",
-                "fixture-reviewer",
-                None,
-                now,
-            ),
-            Err(StoreError::AcquisitionBindingRejected)
-        ));
         assert!(matches!(
             ingest_fixture(&mut store, &batch, now),
             Err(StoreError::AcquisitionBindingRejected)

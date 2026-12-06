@@ -21,8 +21,8 @@ static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
 const MAX_ITEMS: u32 = 50;
 const MAX_DIAGNOSTIC_CHARS: usize = 512;
 
-/// Submit a manual source request. The current explicit binding is resolved
-/// before a durable job is written and before any worker call is made.
+/// Submit a manual source request. A unique current profile/source match is
+/// resolved before a durable job is written and before any worker call is made.
 pub fn submit_manual(
     service: Arc<Mutex<NipService>>,
     jobs: AcquisitionJobRegistry,
@@ -37,20 +37,19 @@ pub fn submit_manual(
             .lock()
             .map_err(|_| "NIP service lock failed".to_owned())?;
         let bindings = service
-            .acquisition_source_bindings()
+            .acquisition_profile_matches()
             .map_err(|error| error.to_string())?;
         let matches = bindings
             .into_iter()
             .filter(|binding| {
                 binding.source_id.as_deref() == Some(source_id)
-                    && binding.explicit
                     && binding.state == "bound"
             })
             .collect::<Vec<_>>();
         match matches.as_slice() {
             [binding] => binding.worker_site_id.clone(),
-            [] => return Err("no current explicit worker binding authorizes acquisition for this source".to_owned()),
-            _ => return Err("multiple worker profiles are explicitly bound to this source; select one binding before acquisition".to_owned()),
+            [] => return Err("no enabled podcast profile currently matches this source by feed URL".to_owned()),
+            _ => return Err("multiple enabled podcast profiles match this source; resolve the profile ambiguity before acquisition".to_owned()),
         }
     };
     submit_for_profile(
@@ -58,8 +57,8 @@ pub fn submit_manual(
     )
 }
 
-/// Submit one exact binding. Used by the NIP scheduler as well as the manual
-/// entry point after that entry point resolves its current explicit binding.
+/// Submit one exact profile/source match. Used by the NIP scheduler as well as
+/// the manual entry point after that entry point resolves its current match.
 pub fn submit_for_profile(
     service: Arc<Mutex<NipService>>,
     jobs: AcquisitionJobRegistry,
@@ -86,18 +85,13 @@ pub fn submit_for_profile(
             .lock()
             .map_err(|_| "NIP service lock failed".to_owned())?;
         let binding = service
-            .acquisition_source_bindings()
+            .acquisition_profile_matches()
             .map_err(|error| error.to_string())?
             .into_iter()
             .find(|binding| binding.worker_site_id == worker_site_id)
             .ok_or_else(|| "worker profile is not in the current NIP inventory".to_owned())?;
-        if !binding.explicit
-            || binding.state != "bound"
-            || binding.source_id.as_deref() != Some(source_id)
-        {
-            return Err(
-                "current explicit worker binding does not authorize this source".to_owned(),
-            );
+        if binding.state != "bound" || binding.source_id.as_deref() != Some(source_id) {
+            return Err("the enabled podcast profile does not uniquely match this source by feed URL".to_owned());
         }
         let profile = service
             .config()
@@ -133,7 +127,7 @@ pub fn submit_for_profile(
                 .is_none_or(|locator| canonical(locator) != canonical(source_locator))
         {
             return Err(
-                "current binding locator evidence does not match the NIP source".to_owned(),
+                "the current profile feed URL does not match the NIP source locator".to_owned(),
             );
         }
         max_items.unwrap_or(source.per_scan_limit.max(1).min(MAX_ITEMS))
@@ -199,7 +193,7 @@ pub fn submit_for_profile(
     Ok(job)
 }
 
-/// A scheduler tick considers only explicitly reviewed active bindings and
+/// A scheduler tick considers only unique current profile/source matches and
 /// submits due work through the same coordinator used by manual triggers.
 pub fn dispatch_due(
     service: Arc<Mutex<NipService>>,
@@ -211,13 +205,13 @@ pub fn dispatch_due(
         let Ok(service_guard) = service.lock() else {
             return Vec::new();
         };
-        let Ok(bindings) = service_guard.acquisition_source_bindings() else {
+        let Ok(bindings) = service_guard.acquisition_profile_matches() else {
             return Vec::new();
         };
         bindings
             .into_iter()
             .filter_map(|binding| {
-                if !binding.explicit || binding.state != "bound" {
+                if binding.state != "bound" {
                     return None;
                 }
                 let source_id = binding.source_id?;
@@ -616,9 +610,6 @@ for line in sys.stdin:
                 Utc::now(),
             )
             .unwrap();
-        service
-            .bind_acquisition_source("fixture-site", source_id, "fixture-reviewer", None, true)
-            .unwrap();
         let service = Arc::new(Mutex::new(service));
         let jobs = AcquisitionJobRegistry::open(root.join("jobs"));
         let worker =
@@ -740,7 +731,7 @@ for line in sys.stdin:
     }
 
     #[test]
-    fn binding_revoked_while_worker_is_running_blocks_ingestion() {
+    fn source_paused_while_worker_is_running_blocks_ingestion() {
         let temp = tempdir().unwrap();
         let batch = valid_batch();
         let (service, jobs, worker, source_id) = fixture(temp.path(), "delayed", &batch);
@@ -765,11 +756,10 @@ for line in sys.stdin:
         service
             .lock()
             .unwrap()
-            .unbind_acquisition_source(
-                "fixture-site",
-                "fixture-reviewer",
-                Some("revoked during acquisition"),
-                true,
+            .set_source_state(
+                &SourceId::new(source_id.clone()).unwrap(),
+                SourceState::Paused,
+                Utc::now(),
             )
             .unwrap();
         let completed = wait_terminal(&jobs, &submitted.job_id);

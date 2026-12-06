@@ -11,6 +11,7 @@ use nip_domain::{NarrativeSource, SourceKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
@@ -64,7 +65,7 @@ pub fn resolve_source_bindings(
     sites: &[AcquisitionSiteProfile],
     sources: &[NarrativeSource],
 ) -> Vec<AcquisitionSourceBinding> {
-    sites
+    let mut bindings = sites
         .iter()
         .map(|site| {
             if !site.enabled || site.kind != "podcast" {
@@ -144,7 +145,30 @@ pub fn resolve_source_bindings(
                 review_note: None,
             }
         })
-        .collect()
+        .collect::<Vec<_>>();
+    let mut profile_counts = HashMap::<String, usize>::new();
+    for binding in &bindings {
+        if binding.state == "bound" {
+            if let Some(source_id) = binding.source_id.as_ref() {
+                *profile_counts.entry(source_id.clone()).or_default() += 1;
+            }
+        }
+    }
+    for binding in &mut bindings {
+        let duplicate_profiles = binding.state == "bound"
+            && binding
+                .source_id
+                .as_ref()
+                .and_then(|source_id| profile_counts.get(source_id))
+                .is_some_and(|count| *count > 1);
+        if duplicate_profiles {
+            binding.source_id = None;
+            binding.state = "ambiguous".to_owned();
+            binding.match_basis = Some("multiple_enabled_profiles_match_source".to_owned());
+            binding.detail = "multiple enabled podcast profiles match this NIP source feed URL".to_owned();
+        }
+    }
+    bindings
 }
 
 pub(crate) fn canonical_locator(value: &str) -> String {
@@ -899,6 +923,43 @@ mod tests {
         );
         assert_eq!(unresolved[0].state, "unresolved");
         assert!(unresolved[0].source_id.is_none());
+    }
+
+    #[test]
+    fn source_binding_rejects_multiple_profiles_matching_the_same_source() {
+        let profiles = ["profile-a", "profile-b"].map(|site_id| AcquisitionSiteProfile {
+            site_id: site_id.to_owned(),
+            display_name: site_id.to_owned(),
+            kind: "podcast".to_owned(),
+            enabled: true,
+            poll_interval_min: 60,
+            feed_url: Some("https://example.test/feed.xml".to_owned()),
+            source_seed_status: "observed".to_owned(),
+            schedule_seed_status: "observed".to_owned(),
+            credential_status: "not_required".to_owned(),
+        });
+        let source = NarrativeSource {
+            source_id: SourceId::new("source-a").unwrap(),
+            kind: SourceKind::Podcast,
+            display_name: "Podcast".to_owned(),
+            locator: Some("https://example.test/feed.xml".to_owned()),
+            rights_status: "approved".to_owned(),
+            rights_statement: Some("fixture rights".to_owned()),
+            topics: Vec::new(),
+            state: SourceState::Active,
+            poll_interval_minutes: 60,
+            per_scan_limit: 3,
+            notes: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            event_count: 0,
+            episode_count: 0,
+        };
+
+        let matches = resolve_source_bindings(&profiles, &[source]);
+        assert_eq!(matches.len(), 2);
+        assert!(matches.iter().all(|binding| binding.state == "ambiguous"));
+        assert!(matches.iter().all(|binding| binding.source_id.is_none()));
     }
 
     #[test]

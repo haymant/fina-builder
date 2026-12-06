@@ -206,8 +206,9 @@ npm run dev:web          # frontend-only Vite process
 
 `npm run dev` starts Vite plus the local trade-repository MCP server. Use `npm run dev:web`
 when you intentionally need only the frontend (for example, Playwright starts its own isolated
-trade-repository instance). To start the pricing/market-data engines as well, use
-`npm run dev:http` or `npm run dev:all`.
+trade-repository instance); it does not start the unified fina-scraper/NIP API required by the
+Workers & schedules view. For browser development of NIP workers, sources, and profiles, use
+`npm run dev:http` (or `npm run dev:all` after the required backends have been built).
 
 Configuration: `VITE_RIGA_UPSTREAM` / `VITE_TAC_UPSTREAM` override the proxy targets, and
 `VITE_RIGA_TRANSPORT=tauri|http` / `VITE_TAC_TRANSPORT=tauri|http` force a transport

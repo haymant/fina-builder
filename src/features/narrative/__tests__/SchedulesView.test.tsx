@@ -2,10 +2,9 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SchedulesView } from '../components/SchedulesView'
 import type { ScraperStatus } from '../scraperTypes'
-import type { NipAcquisitionJob, NipAcquisitionSourceBinding, NipPodcastSubscription, NipResourceStatus, NipSource } from '../types'
+import type { NipAcquisitionJob, NipPodcastSubscription, NipResourceStatus, NipSource } from '../types'
 
 const narrativeApiMock = vi.hoisted(() => ({
-  listAcquisitionSourceBindings: vi.fn(async () => [] as NipAcquisitionSourceBinding[]),
   listAcquisitionJobs: vi.fn(async () => [] as NipAcquisitionJob[]),
   triggerNipAcquisition: vi.fn(async () => ({ job_id: 'job-manual-1', source_id: 'nip-show', worker_site_id: 'podcast-profile', status: 'queued', poll_tool: 'acquisition_job_status' })),
 }))
@@ -30,6 +29,7 @@ const subscriptions: NipPodcastSubscription[] = [
 const sources: NipSource[] = [
   { source_id: 'nip-show', kind: 'podcast', display_name: 'NIP Show', locator: 'https://example.test/feed.xml', rights_status: 'approved', rights_statement: 'fixture rights', topics: [], state: 'paused', poll_interval_minutes: 30, per_scan_limit: 3, notes: null, created_at: '2026-11-20T00:00:00Z', updated_at: '2026-11-20T00:00:00Z', event_count: 2, episode_count: 4 },
 ]
+const matchedProfile = { site_id: 'podcast-profile', display_name: 'NIP Show profile', kind: 'podcast', enabled: true, poll_interval_min: 60, feed_url: 'https://example.test/feed.xml/', source_seed_status: 'observed', schedule_seed_status: 'observed', credential_status: 'not_required' }
 const resource: NipResourceStatus = {
   observed_at: '2026-11-24T16:00:00Z', database_path: '/data/nip.duckdb', database_bytes: 100, event_count: 2, claim_count: 1,
   extraction_run_count: 1, cluster_count: 0, graph_edge_count: 0, scheduler_interval_seconds: 21600, scheduler_state: 'running',
@@ -42,7 +42,11 @@ async function renderView(input: { status?: ScraperStatus | null; sidecarError?:
   return rendered
 }
 
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => {
+  vi.clearAllMocks()
+  narrativeApiMock.listAcquisitionJobs.mockResolvedValue([])
+  narrativeApiMock.triggerNipAcquisition.mockResolvedValue({ job_id: 'job-manual-1', source_id: 'nip-show', worker_site_id: 'podcast-profile', status: 'queued', poll_tool: 'acquisition_job_status' })
+})
 
 describe('SchedulesView (NIP authority)', () => {
   it('shows NIP subscription state and its owning source interval', async () => {
@@ -96,13 +100,11 @@ describe('SchedulesView (NIP authority)', () => {
     expect((screen.getByTestId('acquisition-run-now-nip-show') as HTMLButtonElement).disabled).toBe(true)
   })
 
-  it('runs an explicitly bound eligible source through NIP and displays the acquisition job', async () => {
+  it('runs a uniquely profile-matched eligible source without a reviewed binding and displays the job', async () => {
     const eligibleSource: NipSource = { ...sources[0], state: 'active', rights_status: 'approved' }
-    const binding: NipAcquisitionSourceBinding = { worker_site_id: 'podcast-profile', worker_kind: 'podcast', worker_locator: eligibleSource.locator, source_id: eligibleSource.source_id, state: 'bound', match_basis: 'explicit_review_exact_feed_url_source_kind_rights', detail: 'Reviewed mapping', explicit: true, reviewed_by: 'reviewer', review_note: null }
-    const job: NipAcquisitionJob = { job_id: 'job-manual-1', source_id: eligibleSource.source_id, worker_site_id: binding.worker_site_id, trigger_origin: 'manual', state: 'running', requested_since: null, requested_as_of: '2026-11-24T16:00:00Z', max_items: 3, worker_run_id: null, started_at: '2026-11-24T16:00:00Z', completed_at: null, accepted_items: 0, rejected_items: 0, item_outcomes: [], diagnostics: [] }
-    narrativeApiMock.listAcquisitionSourceBindings.mockResolvedValue([binding])
+    const job: NipAcquisitionJob = { job_id: 'job-manual-1', source_id: eligibleSource.source_id, worker_site_id: matchedProfile.site_id, trigger_origin: 'manual', state: 'running', requested_since: null, requested_as_of: '2026-11-24T16:00:00Z', max_items: 3, worker_run_id: null, started_at: '2026-11-24T16:00:00Z', completed_at: null, accepted_items: 0, rejected_items: 0, item_outcomes: [], diagnostics: [] }
     narrativeApiMock.listAcquisitionJobs.mockResolvedValueOnce([]).mockResolvedValue([job])
-    render(<SchedulesView status={status} sidecarError={null} resource={resource} subscriptions={subscriptions} sources={[eligibleSource]} />)
+    render(<SchedulesView status={{ ...status, site_inventory: [matchedProfile] }} sidecarError={null} resource={resource} subscriptions={subscriptions} sources={[eligibleSource]} />)
     const runButton = await screen.findByTestId('acquisition-run-now-nip-show')
     expect(runButton.textContent).toBe('Run now')
     fireEvent.click(runButton)
@@ -111,12 +113,30 @@ describe('SchedulesView (NIP authority)', () => {
     expect(screen.getByTestId('acquisition-run-notice').textContent).toContain('Submitted NIP acquisition job')
   })
 
-  it('shows Run now with the missing binding reason for a newly added podcast source', async () => {
+  it('disables Run now when no enabled podcast profile matches the source feed', async () => {
     const newSource: NipSource = { ...sources[0], source_id: 'new-source', display_name: 'New source', state: 'active', rights_status: 'approved', event_count: 0, episode_count: 0 }
     render(<SchedulesView status={status} sidecarError={null} resource={resource} subscriptions={[]} sources={[newSource]} />)
     const button = await screen.findByTestId('acquisition-run-now-new-source') as HTMLButtonElement
     expect(button.disabled).toBe(true)
-    expect(screen.getByTestId('acquisition-run-reason-new-source').textContent).toContain('No reviewed binding')
+    expect(screen.getByTestId('acquisition-run-reason-new-source').textContent).toContain('No unique enabled podcast profile')
+  })
+
+  it('disables acquisition for ambiguous profile matches and preserves source-state and rights gates', async () => {
+    const activeSource: NipSource = { ...sources[0], state: 'active', rights_status: 'approved' }
+    const duplicateProfile = { ...matchedProfile, site_id: 'second-podcast-profile' }
+    const { unmount } = render(<SchedulesView status={{ ...status, site_inventory: [matchedProfile, duplicateProfile] }} sidecarError={null} resource={resource} subscriptions={[]} sources={[activeSource]} />)
+    const ambiguousButton = await screen.findByTestId('acquisition-run-now-nip-show') as HTMLButtonElement
+    expect(ambiguousButton.disabled).toBe(true)
+    expect(screen.getByTestId('acquisition-run-reason-nip-show').textContent).toContain('No unique enabled podcast profile')
+    unmount()
+
+    const pausedSource: NipSource = { ...activeSource, source_id: 'paused-source', state: 'paused' }
+    const rightsPendingSource: NipSource = { ...activeSource, source_id: 'rights-pending-source', rights_status: 'pending' }
+    render(<SchedulesView status={{ ...status, site_inventory: [matchedProfile] }} sidecarError={null} resource={resource} subscriptions={[]} sources={[pausedSource, rightsPendingSource]} />)
+    expect((await screen.findByTestId('acquisition-run-now-paused-source') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByTestId('acquisition-run-reason-paused-source').textContent).toContain('Source is paused')
+    expect((screen.getByTestId('acquisition-run-now-rights-pending-source') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByTestId('acquisition-run-reason-rights-pending-source').textContent).toContain('Rights are pending')
   })
 
   it('hides removed subscriptions from the polling table unless the archive is opened', async () => {

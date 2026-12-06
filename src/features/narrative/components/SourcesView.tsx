@@ -153,8 +153,8 @@ export function SourcesView({
   const [profileMessage, setProfileMessage] = useState<string | null>(null)
   const [profileMessageIsError, setProfileMessageIsError] = useState(false)
   const displayedSiteInventory = useMemo(
-    () => scraperInventoryKnown ? siteInventory : BUNDLED_SITE_INVENTORY,
-    [scraperInventoryKnown, siteInventory],
+    () => siteInventory.length > 0 ? siteInventory : BUNDLED_SITE_INVENTORY,
+    [siteInventory],
   )
 
   const startCreateProfile = () => {
@@ -461,7 +461,7 @@ export function SourcesView({
       </PanelCard>
       <PanelCard title="Predefined worker profiles" subtitle="Loaded from modules/fina-scraper/sites/*.yaml · CRUD remains available" collapsible={false} bodyClassName="narrative-card-body" actions={<Button type="button" size="sm" onClick={startCreateProfile} data-testid="scraper-profile-create">Create profile</Button>}>
         <p className="text-[10px] text-muted">Each row is a source acquisition template: feed identity, extraction policy, cadence defaults, credentials, and seed status. Select one from Add source to create its approved source and connect it without a second binding screen. Editing still uses strict validation, revision guards, backups, and atomic YAML writes.</p>
-        {!scraperInventoryKnown ? <p className="mt-1 text-[10px] text-amber-700" role="status" data-testid="scraper-inventory-fallback">The scraper status response omitted its YAML inventory; showing bundled module templates. User-added or archived profiles require a current scraper sidecar to be reflected here.</p> : null}
+        {siteInventory.length === 0 ? <p className="mt-1 text-[10px] text-amber-700" role="status" data-testid="scraper-inventory-fallback">The scraper status response returned no YAML sites; showing bundled module templates. User-added or archived profiles require a non-empty current scraper inventory to be reflected here.</p> : null}
         {(scraperInventoryKnown || displayedSiteInventory.length > 0) ? <p className="mt-1 text-[10px] text-muted" data-testid="worker-profile-eligibility">{bindingCandidateSiteCount} of {displayedSiteInventory.length} profiles are enabled podcast profiles available for source setup; all profiles remain visible for CRUD and diagnostics.</p> : null}
         {displayedSiteInventory.length ? (
           <div className="mt-2 overflow-x-auto">

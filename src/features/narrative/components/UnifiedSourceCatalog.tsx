@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Button } from '../../../components/ui/button'
+import { scraperApi } from '../scraperApi'
 
-type ProfileRecord = { source_id: string; revision: string; enabled: boolean; archived_at: string | null; profile: Record<string, unknown> }
+type ProfileRecord = { source_id: string; site_kind: string; profile_schema_version: number; revision: string; enabled: boolean; archived_at: string | null; profile: Record<string, unknown> }
 const blankProfile = () => ({ id: 'toptradersunplugged', name: 'Top Traders Unplugged', kind: 'podcast', base_url: 'http://127.0.0.1:18795', enabled: true, full_text: true, discovery: { rss: null, sitemap: null, feed_url: 'http://127.0.0.1:18795/fixture/podcast-native-transcript.xml', article_url: null, api_url: null, poll_interval_min: 1 }, politeness: { delay_ms: 0, max_concurrency: 1, respect_robots_txt: false, user_agent: 'fina-unified-playwright-fixture' }, extraction: { strategy_order: ['rss', 'transcript', 'asr'], list_selector: null, title_selector: null, audio_selector: null, transcript_selector: '#player-transcript', transcript_url_pattern: null, drop_selectors: ['script', 'style'], keep_links: true }, asr: { enabled: true, model: 'base.en', language: 'en', initial_prompt: null }, nlp: null, alpaca: null, bars: null, edgar: null })
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -34,26 +35,27 @@ export function UnifiedSourceCatalog() {
   const [confirmBulkArchive, setConfirmBulkArchive] = useState(false)
   const [bulkResult, setBulkResult] = useState('')
   const reload = useCallback(async () => {
-    try { const data = await api<ProfileRecord[]>('/api/v1/site-profiles'); setRows(data) }
+    try { const data = await scraperApi.listCanonicalSiteProfiles(); setRows(data) }
     catch (e) { setMessage(e instanceof Error ? e.message : String(e)) }
   }, [])
   useEffect(() => { void reload() }, [reload])
   const beginCreate = () => { setSelected(null); setDraft(JSON.stringify(blankProfile(), null, 2)); setMessage('') }
-  const beginEdit = async (row: ProfileRecord) => { setBusy(true); try { const item = await api<ProfileRecord>(`/api/v1/site-profiles/${encodeURIComponent(row.source_id)}`); setSelected(item); setDraft(JSON.stringify(item.profile, null, 2)); setMessage('') } catch (e) { setMessage(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) } }
+  const beginEdit = async (row: ProfileRecord) => { setBusy(true); try { const item = await scraperApi.getCanonicalSiteProfile(row.source_id); setSelected(item); setDraft(JSON.stringify(item.profile, null, 2)); setMessage('') } catch (e) { setMessage(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) } }
   const save = async () => {
     setBusy(true); setMessage('')
     try {
       const profile = JSON.parse(draft) as Record<string, unknown>
       const sourceId = String(profile.id ?? '')
       if (!sourceId) throw new Error('Profile id is required.')
-      if (selected) await api(`/api/v1/site-profiles/${encodeURIComponent(selected.source_id)}`, { method: 'PUT', body: JSON.stringify({ expected_revision: selected.revision, profile }) })
-      else await api('/api/v1/site-profiles', { method: 'POST', body: JSON.stringify({ profile }) })
+      const profileJson = JSON.stringify(profile)
+      if (selected) await scraperApi.saveCanonicalSiteProfile({ sourceId: selected.source_id, siteKind: String(profile.kind ?? selected.site_kind), profileSchemaVersion: selected.profile_schema_version, enabled: profile.enabled === true, expectedRevision: selected.revision, profileJson })
+      else await scraperApi.createCanonicalSiteProfile(profileJson)
       setMessage(selected ? `Saved ${sourceId}.` : `Created ${sourceId}; source rights remain pending review.`); setDraft(''); setSelected(null); await reload()
     } catch (e) { setMessage(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
   }
   const archive = async (row: ProfileRecord) => {
     if (!window.confirm(`Archive ${row.source_id}? Its evidence and revision history are retained.`)) return
-    setBusy(true); try { await api(`/api/v1/site-profiles/${encodeURIComponent(row.source_id)}/archive`, { method: 'POST', body: JSON.stringify({ expected_revision: row.revision, confirm: true }) }); setMessage(`Archived ${row.source_id}.`); await reload() } catch (e) { setMessage(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
+    setBusy(true); try { await scraperApi.archiveCanonicalSiteProfile({ sourceId: row.source_id, expectedRevision: row.revision, confirm: true }); setMessage(`Archived ${row.source_id}.`); await reload() } catch (e) { setMessage(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
   }
   const validateBulk = async () => {
     setBusy(true); setMessage('')

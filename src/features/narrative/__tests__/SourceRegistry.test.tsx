@@ -152,7 +152,7 @@ describe('AddSourceForm', () => {
     expect(screen.getByRole('button', { name: 'Approve and sync' })).toBeTruthy()
   })
 
-  it('prefills eligible podcast metadata from YAML but still requires an explicit rights statement and confirmation', async () => {
+  it('prefills eligible podcast metadata and requires explicit rights without a separate binding approval', async () => {
     const enabledProfile: ScraperSiteInventory = {
       site_id: 'podcast-profile', display_name: 'Profile show', kind: 'podcast', enabled: true,
       poll_interval_min: 45, feed_url: 'https://example.invalid/feed.xml', source_seed_status: 'present',
@@ -190,10 +190,7 @@ describe('AddSourceForm', () => {
       rightsStatement: 'User-reviewed access and retention rights.',
       userConfirmedRights: true,
     }))
-    expect(api.bindAcquisitionSource).toHaveBeenCalledWith(expect.objectContaining({
-      workerSiteId: enabledProfile.site_id,
-      reviewedBy: 'local-user',
-    }))
+    expect(api.bindAcquisitionSource).not.toHaveBeenCalled()
     expect(onSubmitted).toHaveBeenCalled()
   })
 })

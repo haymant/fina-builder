@@ -17,12 +17,74 @@ import type {
   WatchlistChanges,
 } from './scraperTypes'
 
+export interface FinaWorkerSchedule {
+  kind: 'manual' | 'interval' | 'cron'
+  timezone: string
+  interval_minutes: number | null
+  cron_expression: string | null
+}
+
+export interface FinaWorkerDefinition {
+  worker_id: string
+  display_name: string
+  enabled: boolean
+  schedule: FinaWorkerSchedule
+  source_ids: string[]
+  max_items_per_source: number
+  per_source_overrides?: Record<string, unknown>
+}
+
+export interface FinaWorker extends FinaWorkerDefinition {
+  revision: string
+  archived_at: string | null
+}
+
+export interface FinaSiteProfileRecord {
+  source_id: string
+  site_kind: string
+  profile_schema_version: number
+  revision: string
+  enabled: boolean
+  archived_at: string | null
+  profile: Record<string, unknown>
+}
+
+export interface FinaJobItem {
+  source_id: string
+  state: string
+  event_id: string | null
+  safe_error_message?: string | null
+  error_code?: string | null
+}
+
+export interface FinaJob {
+  job_id: string
+  worker_id: string | null
+  trigger_kind: string
+  state: string
+  items: FinaJobItem[]
+  safe_error_message?: string | null
+  error_code?: string | null
+}
+
+export interface FinaPage<T> {
+  items: T[]
+  next_cursor: string | null
+}
+
 function fromTransport<T>(value: unknown): T {
   return toSnakeKeys(value) as T
 }
 
 function call<T>(name: string, args?: unknown): Promise<T> {
   return getScraperTransport().callTool<T>(name, args).then((value) => fromTransport<T>(value))
+}
+
+function callData<T>(name: string, args?: unknown): Promise<T> {
+  return call<{ data?: T }>(name, args).then((result) => {
+    if (!result || result.data === undefined) throw new Error(`${name} returned an invalid response`)
+    return result.data
+  })
 }
 
 /**
@@ -206,6 +268,48 @@ export const scraperApi = {
     }),
   listFinaWorkers: () =>
     call<Array<{ worker_id: string; display_name: string; revision_hash: string; enabled: boolean }>>('list_fina_workers', {}),
+  listCanonicalSiteProfiles: () =>
+    callData<FinaSiteProfileRecord[]>('list_site_profiles', {}),
+  getCanonicalSiteProfile: (sourceId: string) =>
+    callData<FinaSiteProfileRecord>('get_site_profile', { source_id: sourceId }),
+  createCanonicalSiteProfile: (profileJson: string) =>
+    callData<FinaSiteProfileRecord>('create_site_profile', { profile_json: profileJson }),
+  saveCanonicalSiteProfile: (args: { sourceId: string; siteKind: string; profileSchemaVersion: number; enabled: boolean; expectedRevision?: string; profileJson: string }) =>
+    callData<FinaSiteProfileRecord>('save_site_profile', {
+      source_id: args.sourceId,
+      site_kind: args.siteKind,
+      profile_schema_version: args.profileSchemaVersion,
+      enabled: args.enabled,
+      ...(args.expectedRevision ? { expected_revision: args.expectedRevision } : {}),
+      profile_json: args.profileJson,
+    }),
+  archiveCanonicalSiteProfile: (args: { sourceId: string; expectedRevision: string; confirm: boolean }) =>
+    callData<FinaSiteProfileRecord>('archive_canonical_site_profile', {
+      source_id: args.sourceId,
+      expected_revision: args.expectedRevision,
+      confirm: args.confirm,
+    }),
+  listWorkers: (limit = 200) =>
+    callData<FinaPage<FinaWorker>>('workers__list', { limit }),
+  listJobs: (limit = 200) =>
+    callData<FinaPage<FinaJob>>('jobs__list', { limit }),
+  createWorker: (args: { worker: FinaWorkerDefinition; idempotencyKey: string }) =>
+    callData<FinaWorker>('workers__create', { worker: args.worker, idempotency_key: args.idempotencyKey }),
+  updateWorker: (args: { workerId: string; expectedRevision: string; idempotencyKey: string; worker: FinaWorkerDefinition }) =>
+    callData<FinaWorker>('workers__update', {
+      worker_id: args.workerId,
+      expected_revision: args.expectedRevision,
+      idempotency_key: args.idempotencyKey,
+      worker: args.worker,
+    }),
+  archiveWorker: (args: { workerId: string; expectedRevision: string; confirm: boolean }) =>
+    callData<FinaWorker>('workers__delete', { worker_id: args.workerId, expected_revision: args.expectedRevision, confirm: args.confirm }),
+  runWorkerNow: (args: { workerId: string; expectedRevision: string; idempotencyKey: string }) =>
+    callData<Record<string, unknown>>('workers__run_now', {
+      worker_id: args.workerId,
+      expected_revision: args.expectedRevision,
+      idempotency_key: args.idempotencyKey,
+    }),
   createResearchExperiment: (args: Record<string, unknown>) =>
     call<Record<string, unknown>>('create_research_experiment', args),
   runResearchSimulation: (experimentId: string) =>

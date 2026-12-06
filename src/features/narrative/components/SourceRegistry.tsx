@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { Button } from '../../../components/ui/button'
 import { PanelCard } from '../../shared/components/PanelCard'
-import { narrativeApi } from '../api'
 import { narrativeRepository } from '../repository'
 import type { ScraperSchedule, ScraperSiteInventory } from '../scraperTypes'
 import type { NipPodcastSubscription, NipSource, NipSourceKind } from '../types'
@@ -60,14 +59,6 @@ export function AddSourceForm({ onSubmitted, scraperSites = [] }: { onSubmitted:
         topics: topics.split(',').map((topic) => topic.trim()).filter(Boolean),
         perScanLimit: Number(perScanLimit) || undefined,
       })
-      if (isPodcast && selectedProfileId) {
-        await narrativeApi.bindAcquisitionSource({
-          workerSiteId: selectedProfileId,
-          sourceId: sourceId.trim(),
-          reviewedBy: 'local-user',
-          reviewNote: 'Created from the predefined worker profile with rights confirmation.',
-        })
-      }
       setSourceId('')
       setDisplayName('')
       setLocator('')
@@ -77,9 +68,9 @@ export function AddSourceForm({ onSubmitted, scraperSites = [] }: { onSubmitted:
       setTopics('')
       setConfirmed(false)
       setMessage(isPodcast && selectedProfileId
-        ? `Approved source ${sourceId.trim()} created and worker profile ${selectedProfileId} connected. You can now define a worker and schedule or run it.`
+        ? `Approved source ${sourceId.trim()} created from profile ${selectedProfileId}. NIP will match the enabled profile by feed URL when you define or run a worker.`
         : isPodcast
-          ? 'Podcast source registered through NIP. Select a worker profile to connect it automatically, or configure the association later.'
+          ? 'Podcast source registered through NIP. An enabled podcast profile with the same feed URL is matched automatically; rights and source state are still checked before acquisition.'
           : 'Source registered through NIP. No fetch ran for this kind yet.')
       await onSubmitted()
     } catch (reason) {
@@ -90,7 +81,7 @@ export function AddSourceForm({ onSubmitted, scraperSites = [] }: { onSubmitted:
   }
 
   return (
-    <PanelCard title="Add source and worker profile" subtitle="Choose a predefined profile to create the approved source and connect the worker in one rights-confirmed action" collapsible={false} bodyClassName="narrative-card-body">
+    <PanelCard title="Add source and worker profile" subtitle="Choose a predefined profile to create the approved source; acquisition resolves its profile by canonical feed URL" collapsible={false} bodyClassName="narrative-card-body">
       <form className="space-y-2" onSubmit={submit} data-testid="add-source-form">
         <label className="block text-[10px] text-muted">Source kind
           <select className="w-full" aria-label="Source kind" value={kind} onChange={(event) => { setKind(event.target.value as NipSourceKind); setSelectedProfileId('') }} data-testid="source-kind">
@@ -113,7 +104,7 @@ export function AddSourceForm({ onSubmitted, scraperSites = [] }: { onSubmitted:
               <option value="">Choose a profile to copy its metadata…</option>
               {prefillProfiles.map((profile) => <option key={profile.site_id} value={profile.site_id}>{profile.display_name} · {profile.site_id}</option>)}
             </select>
-            <span className="mt-1 block">Copies the profile metadata. With rights confirmation, submission also registers the NIP source and records the reviewed source/profile association; no second binding form is required.</span>
+            <span className="mt-1 block">Copies the profile metadata. With rights confirmation, submission registers the NIP source; acquisition later checks for one enabled profile with the same canonical feed URL.</span>
           </label>
         ) : null}
         <input className="w-full" aria-label="Source ID" value={sourceId} onChange={(event) => setSourceId(event.target.value)} placeholder="Source ID" required />
