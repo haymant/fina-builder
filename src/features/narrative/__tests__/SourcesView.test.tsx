@@ -47,7 +47,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 async function renderView(inventory: ScraperSiteInventory[] = siteInventory, inventoryKnown = true, viewSources: NipSource[] = sources) {
   const rendered = render(<SourcesView sources={viewSources} subscriptions={subscriptions} events={events} scraperSchedules={schedules} siteInventory={inventory} scraperInventoryKnown={inventoryKnown} onChanged={vi.fn(async () => {})} />)
-  await screen.findByTestId('acquisition-bindings-empty')
+  await waitFor(() => expect(screen.getByTestId('sources-view')).toBeTruthy())
   return rendered
 }
 
@@ -55,7 +55,7 @@ describe('SourcesView (NIP authority)', () => {
   it('explains why row Edit actions are absent until the first NIP source is registered', async () => {
     await renderView(siteInventory, true, [])
     expect(screen.getByTestId('sources-empty-state').textContent).toContain('No NIP sources are registered yet')
-    expect(screen.getByTestId('sources-empty-state').textContent).toContain('Source-row Edit actions appear after a NIP source has been registered')
+    expect(screen.getByTestId('sources-empty-state').textContent).toContain('Use Add source above to register a feed')
     expect(screen.getByTestId('add-source-open').textContent).toBe('Add source')
     expect(screen.getByTestId('scraper-inventory-row-fina-site-a')).toBeTruthy()
     expect(screen.queryByTestId('source-table-row-fina-site-a')).toBeNull()
@@ -63,7 +63,7 @@ describe('SourcesView (NIP authority)', () => {
 
   it('exposes the worker-profile prefill path from Add source in the Sources view', async () => {
     await renderView()
-    expect(screen.getByTestId('source-prefill-entry-hint').textContent).toContain('Start from worker profile')
+    expect(screen.getByTestId('source-prefill-entry-hint').textContent).toMatch(/predefined profiles/i)
     fireEvent.click(screen.getByTestId('add-source-open'))
     expect(screen.getByRole('dialog', { name: 'Add a source' })).toBeTruthy()
     expect(screen.getByLabelText('Start from worker profile')).toBeTruthy()
@@ -124,6 +124,16 @@ describe('SourcesView (NIP authority)', () => {
     expect(screen.getByTestId('source-delete-ttu-podcast').getAttribute('title')).toContain('4 retained NIP events')
   })
 
+  it('removes an event-bearing source directly from its row without checkbox selection', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await renderView()
+    expect((screen.getByTestId('source-select-ttu-podcast') as HTMLInputElement).checked).toBe(false)
+    fireEvent.click(screen.getByTestId('source-remove-ttu-podcast'))
+    await waitFor(() => expect(narrativeApiMock.setSourceState).toHaveBeenCalledWith('ttu-podcast', 'removed'))
+    expect(screen.getByTestId('sources-action-message').textContent).toContain('TTU Podcast')
+    expect(screen.getByTestId('sources-action-message').textContent).toContain('marked removed')
+  })
+
   it('keeps Edit beside the source name and truncates long table values with hover titles', async () => {
     await renderView()
     const table = screen.getByTestId('sources-table-podcast')
@@ -167,8 +177,8 @@ describe('SourcesView (NIP authority)', () => {
     expect(screen.getByTestId('scraper-inventory-row-alpaca-news').textContent).toContain('seeded')
     expect(screen.getByTestId('scraper-inventory-row-alpaca-news').textContent).toContain('recorded')
     expect(screen.getByTestId('scraper-inventory-row-alpaca-news').textContent).toContain('not required')
-    expect(screen.getByText(/complete strict SiteConfig editor/i)).toBeTruthy()
-    expect(screen.getByTestId('worker-profile-eligibility').textContent).toContain('1 of 3 YAML profiles')
+    expect(screen.getByTestId('source-prefill-entry-hint').textContent).toMatch(/worker profile/i)
+    expect(screen.getByTestId('worker-profile-eligibility').textContent).toContain('1 of 3 profiles are enabled')
   })
 
   it('loads and saves the complete profile JSON for a podcast separately from NIP source CRUD', async () => {

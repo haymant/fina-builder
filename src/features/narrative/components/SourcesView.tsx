@@ -7,9 +7,7 @@ import type { NipPodcastSubscription, NipEvent, NipSource, NipSourceKind } from 
 import type { ScraperSchedule, ScraperSiteInventory, ScraperStorage } from '../scraperTypes'
 import { narrativeRepository } from '../repository'
 import { AddSourceForm, EditSourceForm, KIND_LABELS, kindLabel } from './SourceRegistry'
-import { AcquisitionBindingsDiagnostics } from './AcquisitionBindingsDiagnostics'
 import { scraperApi } from '../scraperApi'
-import { UnifiedSourceCatalog } from './UnifiedSourceCatalog'
 
 const FAVOURITES_KEY = 'fina.nip.source-favourites.v1'
 
@@ -286,6 +284,27 @@ export function SourcesView({
     }
   }
 
+  const removeSource = async (source: NipSource) => {
+    const ownership = ownershipBySource.get(source.source_id)
+    if (!ownership) return
+    if (!window.confirm(`Remove “${source.display_name}” from active NIP sources? Retained events stay available for audit.`)) return
+    setBusy(true)
+    setMessage(null)
+    setMessageIsError(false)
+    try {
+      await narrativeRepository.setSourceLifecycle({ ownership, subscription: subscriptionBySource.get(source.source_id) }, 'removed')
+      setSelected((current) => { const next = new Set(current); next.delete(source.source_id); return next })
+      setMessage(`Source “${source.display_name}” was marked removed and hidden from active lists.`)
+      setFilter('active')
+      await onChanged()
+    } catch (reason) {
+      setMessageIsError(true)
+      setMessage(reason instanceof Error ? reason.message : 'The source could not be removed.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const deleteSource = async (source: NipSource) => {
     if (source.event_count > 0) return
     if (!window.confirm(`Permanently delete “${source.display_name}”? This cannot be undone. Sources with retained events can only be marked removed.`)) return
@@ -316,13 +335,10 @@ export function SourcesView({
 
   return (
     <div className="space-y-3" data-testid="sources-view">
-      <PanelCard title="Canonical source catalog" subtitle="Unified fina-scraper profiles and acquisition settings in the canonical DuckDB" collapsible={false} bodyClassName="narrative-card-body">
-        <UnifiedSourceCatalog />
-      </PanelCard>
-      <PanelCard title="Sources" subtitle="One owner-aware view · source IDs stay namespaced · rights gate unchanged" collapsible={false} bodyClassName="narrative-card-body" actions={<Button size="sm" onClick={() => setAddOpen(true)} data-testid="add-source-open">Add source</Button>}>
+      <PanelCard title="Sources & worker profiles" subtitle="One setup surface: choose a predefined profile, confirm rights once, then define and run a worker" collapsible={false} bodyClassName="narrative-card-body" actions={<Button type="button" size="sm" onClick={() => setAddOpen(true)} data-testid="add-source-open">Add source</Button>}>
         <p className="mb-2 text-[10px] text-muted" data-testid="narrative-storage-paths">NIP_LAKE_DIR: <code>{storage?.lake_dir ?? 'loading'}</code> · derived NIP_DATA_DIR: <code>{storage?.data_dir ?? 'loading'}</code> · DuckDB and scraper Parquet remain separate stores; rows are not auto-imported.</p>
-        <p className="mb-2 text-[10px] text-muted" data-testid="source-prefill-entry-hint">To prefill a podcast source from YAML, choose <strong>Add source</strong>, keep Source kind as Podcast, then select an enabled profile under <strong>Start from worker profile</strong>. This copies its ID, name, feed URL, and poll interval; rights confirmation remains yours.</p>
-        <p className="mb-2 text-[10px] text-muted" data-testid="source-run-now-hint">To fetch a source manually, open <strong>Schedules → NIP acquisition runs → Run now</strong>. The control is shown for podcast sources, but is enabled only after the source is active, rights-approved, and explicitly bound to an enabled podcast worker profile with the same feed URL.</p>
+        <p className="mb-2 text-[10px] text-muted" data-testid="source-prefill-entry-hint">Predefined profiles from <code>modules/fina-scraper/sites/*.yaml</code> are listed below. Choose <strong>Add source</strong> to create the NIP source and connect its worker profile in one rights-confirmed action.</p>
+        <p className="mb-2 text-[10px] text-muted" data-testid="source-run-now-hint">After setup, open <strong>Workers &amp; schedules</strong> to define cadence, run manually, and inspect jobs. The backend still records source identity, profile revision, and worker execution separately for auditability.</p>
         <div className="flex flex-wrap items-center gap-2">
           <label className="flex min-w-52 flex-1 items-center gap-2 text-[11px] text-muted"><Search size={13} /><input type="search" aria-label="Search sources" placeholder="Search name, locator, topics…" value={search} onChange={(event) => setSearch(event.target.value)} data-testid="sources-search" className="min-w-0 flex-1" /></label>
           <label className="text-[11px] text-muted">Sort <select aria-label="Sort sources" value={sort} onChange={(event) => setSort(event.target.value as SourceSort)} data-testid="sources-sort"><option value="name">Name</option><option value="last-checked">Last checked</option><option value="errors">Error count</option></select></label>
@@ -363,7 +379,7 @@ export function SourcesView({
                         <tr key={source.source_id} data-testid={`source-table-row-${source.source_id}`} data-source-origin={ownership.persistedOrigin} data-native-reference={JSON.stringify(ownership.reference)} onClick={() => openSourceEditor(source.source_id)} className="cursor-pointer">
                           <td onClick={(event) => event.stopPropagation()}><input type="checkbox" aria-label={`Select ${source.display_name}`} checked={selected.has(source.source_id)} onChange={() => toggleSelected(source.source_id)} data-testid={`source-select-${source.source_id}`} /></td>
                           <td onClick={(event) => event.stopPropagation()}><button type="button" aria-label={`Favourite ${source.display_name}`} aria-pressed={favourites.has(source.source_id)} onClick={() => toggleFavourite(source.source_id)} data-testid={`source-favourite-${source.source_id}`}><Star size={13} fill={favourites.has(source.source_id) ? 'currentColor' : 'none'} /></button></td>
-                          <td title={`${source.display_name} · ${source.locator ?? 'No locator'}`}><div className="flex min-w-0 items-start gap-2"><div className="min-w-0 flex-1"><strong className="block truncate text-xs text-main">{source.display_name}</strong><span className="block truncate text-[10px] text-muted" title={source.locator ?? 'No locator'}>{source.locator ?? 'No locator'}</span></div><div className="flex shrink-0 gap-1"><Button className="shrink-0" size="sm" variant="outline" disabled={source.state === 'removed'} title={source.state === 'removed' ? 'Restore the source before editing' : 'Edit NIP source'} onClick={(event) => { event.stopPropagation(); openSourceEditor(source.source_id) }} aria-label={`Edit ${source.display_name}`} data-testid={`source-edit-${source.source_id}`}>Edit</Button><Button className="shrink-0" size="sm" variant="outline" disabled={busy || source.event_count > 0} title={source.event_count > 0 ? `Cannot permanently delete: ${source.event_count} retained NIP event${source.event_count === 1 ? '' : 's'} refer to this source. Use Remove to archive it.` : 'Permanently delete this source and its subscription'} onClick={(event) => { event.stopPropagation(); void deleteSource(source) }} aria-label={`Delete ${source.display_name}`} data-testid={`source-delete-${source.source_id}`}>Delete</Button></div></div></td>
+                          <td title={`${source.display_name} · ${source.locator ?? 'No locator'}`}><div className="flex min-w-0 items-start gap-2"><div className="min-w-0 flex-1"><strong className="block truncate text-xs text-main">{source.display_name}</strong><span className="block truncate text-[10px] text-muted" title={source.locator ?? 'No locator'}>{source.locator ?? 'No locator'}</span></div><div className="flex shrink-0 gap-1"><Button type="button" className="shrink-0" size="sm" variant="outline" disabled={source.state === 'removed'} title={source.state === 'removed' ? 'Restore the source before editing' : 'Edit NIP source'} onClick={(event) => { event.stopPropagation(); openSourceEditor(source.source_id) }} aria-label={`Edit ${source.display_name}`} data-testid={`source-edit-${source.source_id}`}>Edit</Button>{source.state !== 'removed' ? <Button type="button" className="shrink-0" size="sm" variant="outline" disabled={busy} title="Mark this source removed while retaining its audit history" onClick={(event) => { event.stopPropagation(); void removeSource(source) }} aria-label={`Remove ${source.display_name}`} data-testid={`source-remove-${source.source_id}`}>Remove</Button> : null}<Button type="button" className="shrink-0" size="sm" variant="outline" disabled={busy || source.event_count > 0} title={source.event_count > 0 ? `Cannot permanently delete: ${source.event_count} retained NIP event${source.event_count === 1 ? '' : 's'} refer to this source. Use Remove to archive it.` : 'Permanently delete this source and its subscription'} onClick={(event) => { event.stopPropagation(); void deleteSource(source) }} aria-label={`Delete ${source.display_name}`} data-testid={`source-delete-${source.source_id}`}>Delete</Button></div></div></td>
                           <td title={kindLabel(source.kind)}>{kindLabel(source.kind)}</td>
                           <td title="NIP"><span className="narrative-chip" data-owner={ownership.owner} data-testid={`source-managed-by-${source.source_id}`}>NIP</span></td>
                           <td title={source.state}><span className="narrative-chip" data-testid={`source-state-${source.source_id}`}>{source.state}</span></td>
@@ -386,14 +402,13 @@ export function SourcesView({
         )) : sources.length === 0 ? (
           <div className="mt-3 rounded border border-line bg-panel p-3 text-[11px] text-muted" role="status" data-testid="sources-empty-state">
             <p><strong className="text-main">No NIP sources are registered yet.</strong> Use Add source above to register a feed with its rights statement and confirmation.</p>
-            <p className="mt-1">A worker YAML profile is not a NIP source. Source-row Edit actions appear after a NIP source has been registered; worker YAML remains read-only here.</p>
+            <p className="mt-1">A YAML profile defines how a worker acquires a source. Creating a source from a profile connects the two in one action; their backend records remain separate so rights, profile revisions, and jobs remain auditable.</p>
           </div>
         ) : <p className="mt-3 text-[11px] text-muted">No sources match the current search or filter.</p>}
       </PanelCard>
-      <AcquisitionBindingsDiagnostics sources={sources} siteInventory={siteInventory} />
-      <PanelCard title="Scraper YAML site inventory" subtitle="Configuration inventory only · separate from NIP sources and recorded schedules" collapsible={false} bodyClassName="narrative-card-body" actions={<Button size="sm" onClick={startCreateProfile} data-testid="scraper-profile-create">Create profile</Button>}>
-        <p className="text-[10px] text-muted">Inventory from the acquisition worker, including disabled profiles. Every supported site kind uses the complete strict SiteConfig editor; changes are validated by the worker, revision-guarded, backed up, and atomically saved. Editing a worker profile does not create a NIP source or grant rights; review an explicit binding above to authorize acquisition.</p>
-        {(scraperInventoryKnown || siteInventory.length > 0) ? <p className="mt-1 text-[10px] text-muted" data-testid="worker-profile-eligibility">The binding selector offers {bindingCandidateSiteCount} of {siteInventory.length} YAML profiles: only enabled podcast profiles are eligible; disabled and other-kind profiles remain visible below but cannot be bound to a podcast source.</p> : null}
+      <PanelCard title="Predefined worker profiles" subtitle="Loaded from modules/fina-scraper/sites/*.yaml · CRUD remains available" collapsible={false} bodyClassName="narrative-card-body" actions={<Button type="button" size="sm" onClick={startCreateProfile} data-testid="scraper-profile-create">Create profile</Button>}>
+        <p className="text-[10px] text-muted">Each row is a source acquisition template: feed identity, extraction policy, cadence defaults, credentials, and seed status. Select one from Add source to create its approved source and connect it without a second binding screen. Editing still uses strict validation, revision guards, backups, and atomic YAML writes.</p>
+        {(scraperInventoryKnown || siteInventory.length > 0) ? <p className="mt-1 text-[10px] text-muted" data-testid="worker-profile-eligibility">{bindingCandidateSiteCount} of {siteInventory.length} profiles are enabled podcast profiles available for source setup; all profiles remain visible for CRUD and diagnostics.</p> : null}
         {siteInventory.length ? (
           <div className="mt-2 overflow-x-auto">
             <table className="narrative-table narrative-table-fixed narrative-worker-table" data-testid="scraper-site-inventory">

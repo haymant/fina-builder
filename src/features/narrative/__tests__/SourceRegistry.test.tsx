@@ -8,6 +8,7 @@ import type { NipSource } from '../types'
 vi.mock('../api', () => ({
   narrativeApi: {
     createSource: vi.fn(),
+    bindAcquisitionSource: vi.fn(),
     updateSource: vi.fn(),
     setSourceState: vi.fn(),
     deleteSource: vi.fn(),
@@ -173,7 +174,7 @@ describe('AddSourceForm', () => {
     expect((screen.getByLabelText('Podcast feed URL') as HTMLInputElement).value).toBe(enabledProfile.feed_url)
     expect((screen.getByLabelText('Poll interval (minutes)') as HTMLInputElement).value).toBe('45')
 
-    const approve = screen.getByRole('button', { name: 'Approve and sync' })
+    const approve = screen.getByRole('button', { name: 'Approve source and connect profile' })
     expect(approve.hasAttribute('disabled')).toBe(true)
     fireEvent.change(screen.getByLabelText('Rights statement'), { target: { value: 'User-reviewed access and retention rights.' } })
     fireEvent.click(screen.getByRole('checkbox'))
@@ -188,6 +189,10 @@ describe('AddSourceForm', () => {
       pollIntervalMinutes: 45,
       rightsStatement: 'User-reviewed access and retention rights.',
       userConfirmedRights: true,
+    }))
+    expect(api.bindAcquisitionSource).toHaveBeenCalledWith(expect.objectContaining({
+      workerSiteId: enabledProfile.site_id,
+      reviewedBy: 'local-user',
     }))
     expect(onSubmitted).toHaveBeenCalled()
   })

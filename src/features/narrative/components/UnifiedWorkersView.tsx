@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Button } from '../../../components/ui/button'
+import type { ScraperSiteInventory } from '../scraperTypes'
 
 type Worker = {
   worker_id: string
@@ -31,7 +32,7 @@ function idempotencyKey(action: string, workerId: string) {
   return `${action}-${workerId}-${crypto.randomUUID()}`
 }
 
-export function UnifiedWorkersView({ onOpenEvent }: { onOpenEvent: (eventId: string) => void }) {
+export function UnifiedWorkersView({ onOpenEvent, siteInventory = [] }: { onOpenEvent: (eventId: string) => void; siteInventory?: ScraperSiteInventory[] }) {
   const [workers, setWorkers] = useState<Worker[]>([])
   const [profiles, setProfiles] = useState<Profile[]>([])
   const [jobs, setJobs] = useState<Job[]>([])
@@ -57,11 +58,16 @@ export function UnifiedWorkersView({ onOpenEvent }: { onOpenEvent: (eventId: str
         api<Page<Job>>('/api/v1/jobs?limit=200'),
       ])
       setWorkers(workerPage.items)
-      setProfiles(profileRows.filter((profile) => profile.enabled && !profile.archived_at))
+      const canonicalProfiles = profileRows.filter((profile) => profile.enabled && !profile.archived_at)
+      const canonicalIds = new Set(canonicalProfiles.map((profile) => profile.source_id))
+      const yamlProfiles: Profile[] = siteInventory
+        .filter((profile) => profile.enabled && !canonicalIds.has(profile.site_id))
+        .map((profile) => ({ source_id: profile.site_id, enabled: true, archived_at: null, profile: { id: profile.site_id, name: profile.display_name, kind: profile.kind } }))
+      setProfiles([...canonicalProfiles, ...yamlProfiles])
       setJobs(jobPage.items)
       setMessage('')
     } catch (reason) { setMessage(reason instanceof Error ? reason.message : String(reason)) }
-  }, [])
+  }, [siteInventory])
   useEffect(() => { void reload() }, [reload])
   useEffect(() => {
     // Cron jobs may be inserted after this view's initial fetch, including
@@ -107,7 +113,7 @@ export function UnifiedWorkersView({ onOpenEvent }: { onOpenEvent: (eventId: str
   const stateLabel = (state: string) => state.replaceAll('_', ' ')
 
   return <section className="space-y-3" data-testid="unified-workers-view">
-    <header className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="text-sm font-semibold text-main">Unified workers</h2><p className="text-[10px] text-muted">Workers, schedules and job history use the canonical fina-scraper store. Source bindings and rights approval remain explicit.</p></div><Button size="sm" onClick={beginCreate} data-testid="worker-create">Create worker</Button></header>
+    <header className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="text-sm font-semibold text-main">Workers &amp; schedules</h2><p className="text-[10px] text-muted">Choose source profiles, define the worker, set manual or scheduled execution, and inspect job history in one place.</p></div><Button type="button" size="sm" onClick={beginCreate} data-testid="worker-create">Create worker</Button></header>
     {message && <p role="status" className="text-xs text-muted">{message}</p>}
     {showForm && <div className="evidence-card space-y-2" data-testid="worker-form">
       <label className="block text-xs">Worker ID<input className="narrative-input mt-1 w-full" aria-label="Worker ID" value={workerId} disabled={Boolean(editing)} onChange={(event) => setWorkerId(event.target.value)} /></label>
