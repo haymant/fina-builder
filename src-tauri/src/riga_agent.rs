@@ -185,6 +185,35 @@ pub async fn riga_save_mcp_registry(
 }
 
 #[tauri::command]
+pub async fn riga_delete_mcp_registry(
+    service: State<'_, IpcService>,
+    name: String,
+) -> Result<Vec<riga_server::catalog::McpServerSummary>, String> {
+    service.delete_mcp_registry(&name).await
+}
+
+#[tauri::command]
+pub fn riga_read_skill(
+    service: State<'_, IpcService>,
+    name: String,
+) -> Result<riga_server::catalog::SkillDocument, String> {
+    service.read_skill(&name)
+}
+
+#[tauri::command]
+pub fn riga_save_skill(
+    service: State<'_, IpcService>,
+    request: riga_server::catalog::SkillInput,
+) -> Result<riga_server::catalog::SkillDocument, String> {
+    service.save_skill(request)
+}
+
+#[tauri::command]
+pub fn riga_delete_skill(service: State<'_, IpcService>, name: String) -> Result<(), String> {
+    service.delete_skill(&name)
+}
+
+#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn riga_configure_provider(
     app: AppHandle,
