@@ -33,6 +33,7 @@ const MAX_TRANSCRIPT_CHARS: usize = 200_000;
 const DEFAULT_WINDOW_CHARS: usize = 8_000;
 const MAX_WINDOWS: usize = 8;
 const MAX_MERGED_CLAIMS: usize = 50;
+const MAX_MERGED_ENTITIES: usize = 100;
 // Total budget across every window. Ten minutes is slow but honest: the
 // previous 170s budget cancelled an otherwise healthy run mid-read.
 const RUN_TIMEOUT: Duration = Duration::from_secs(600);
@@ -80,6 +81,7 @@ struct ExtractionResponse {
     reasoning_effort: Option<String>,
     prompt_version: String,
     claims: Vec<Value>,
+    entities: Vec<Value>,
 }
 
 /// Start the bridge. The listener is non-blocking and owned by the Tauri async
@@ -262,6 +264,7 @@ async fn extract_claims(
     let total_windows = windows.len();
     let deadline = tokio::time::Instant::now() + RUN_TIMEOUT;
     let mut merged: Vec<Value> = Vec::new();
+    let mut merged_entities: Vec<Value> = Vec::new();
     let mut completed = 0_usize;
     let mut consecutive_failures = 0_usize;
     let mut last_error = "the provider run did not complete";
@@ -322,16 +325,18 @@ async fn extract_claims(
             }
         };
         match result {
-            Ok(output) => match parse_claims_output(&output) {
-                Ok(claims) => {
+            Ok(output) => match parse_extraction_output(&output) {
+                Ok((claims, entities)) => {
                     completed += 1;
                     consecutive_failures = 0;
                     merged.extend(shift_claim_offsets(claims, *offset));
+                    merged_entities.extend(shift_claim_offsets(entities, *offset));
                 }
                 Err(()) => {
-                    last_error = "the provider did not return the required claim JSON";
+                    last_error =
+                        "the provider did not return the required claims-and-entities JSON";
                     eprintln!(
-                        "NIP bridge: window {}/{} returned no usable claim JSON",
+                        "NIP bridge: window {}/{} returned no usable extraction JSON",
                         index + 1,
                         total_windows
                     );
@@ -363,7 +368,7 @@ async fn extract_claims(
             StatusCode::BAD_GATEWAY,
             "extraction_incomplete",
             &format!(
-                "only {completed} of {total_windows} transcript windows completed; no claims were committed"
+                "only {completed} of {total_windows} transcript windows completed; no extraction results were committed"
             ),
         );
     }
@@ -375,6 +380,7 @@ async fn extract_claims(
         reasoning_effort: Some(configured.reasoning_effort.clone()),
         prompt_version: request.prompt_version,
         claims: merge_claims(merged, MAX_MERGED_CLAIMS),
+        entities: merge_entities(merged_entities, MAX_MERGED_ENTITIES),
     })
     .into_response()
 }
@@ -449,7 +455,14 @@ fn shift_claim_offsets(claims: Vec<Value>, offset: usize) -> Vec<Value> {
         .into_iter()
         .map(|mut claim| {
             if let Some(object) = claim.as_object_mut() {
-                for key in ["start_offset", "end_offset"] {
+                for key in [
+                    "start_offset",
+                    "end_offset",
+                    "quote_start_offset",
+                    "quote_end_offset",
+                    "mention_start_offset",
+                    "mention_end_offset",
+                ] {
                     if let Some(value) = object.get_mut(key) {
                         if let Some(number) = value.as_u64() {
                             *value = Value::from(number + offset as u64);
@@ -701,10 +714,9 @@ fn extraction_prompt(
 ) -> String {
     let window_end = window_start + text.chars().count();
     format!(
-        "You extract evidence-linked claims for a local narrative research ledger.\n\
-         Return only one JSON object with this exact shape:\n\
-         {{\"claims\":[{{\"text\":\"short claim\",\"speaker_or_author\":null,\"confidence_millis\":0,\"quote\":\"exact supporting excerpt\"}}]}}\n\
-         Rules: at most 10 claims; each claim must be directly supported by the transcript; quote must be a single contiguous excerpt copied exactly from the transcript, preserving capitalization, punctuation and whitespace; do not invent facts; if there are no supportable claims return {{\"claims\":[]}}.\n\
+        "You extract evidence-linked claims and equity entity candidates for a local narrative research ledger.\n\
+         Return only one JSON object with exactly these arrays: claims and entities. Example: {{\"claims\":[{{\"text\":\"short claim\",\"speaker_or_author\":null,\"confidence_millis\":0,\"quote\":\"exact supporting excerpt\"}}],\"entities\":[{{\"surface_form\":\"NVIDIA\",\"canonical_name_hint\":\"NVIDIA Corporation\",\"entity_type\":\"company\",\"ticker_hint\":\"NVDA\",\"confidence_millis\":900,\"quote\":\"NVIDIA\",\"quote_start_offset\":0,\"quote_end_offset\":6,\"mention_start_offset\":0,\"mention_end_offset\":6}}]}}\n\
+         Rules: at most 10 items in each array. Claims must be directly supported; quote must be a single contiguous exact transcript excerpt. Entities must be companies or securities actually discussed as equity-relevant subjects, not every company name in passing; quote must be copied exactly and quote offsets must identify that exact window excerpt while mention offsets identify surface_form exactly inside it (all offsets zero-based Unicode character offsets). canonical_name_hint and ticker_hint are suggestions only and may be null; never infer or invent a ticker. confidence_millis is an integer 0..1000. If none are supported return {{\"claims\":[],\"entities\":[]}}.\n\
          Prompt version: {prompt_version}\n\
          Event id: {event_id}\n\
          Transcript window: {window_index} of {window_total}; characters {window_start} to {window_end} of the full transcript. Extract only claims supported inside this window.\n\
@@ -735,9 +747,9 @@ fn strip_ansi(text: &str) -> String {
     plain
 }
 
-/// Parse the provider's output as the strict claim JSON contract. Fenced output
-/// is tolerated, but the JSON object itself is still validated.
-fn parse_claims_output(output: &str) -> Result<Vec<Value>, ()> {
+/// Parse the provider's output as the combined extraction contract. Fenced
+/// output is tolerated, but both arrays and their evidence fields are required.
+fn parse_extraction_output(output: &str) -> Result<(Vec<Value>, Vec<Value>), ()> {
     let plain = strip_ansi(output);
     let trimmed = plain.trim();
     let start = trimmed.find('{').ok_or(())?;
@@ -751,7 +763,12 @@ fn parse_claims_output(output: &str) -> Result<Vec<Value>, ()> {
         .and_then(|object| object.get("claims"))
         .and_then(Value::as_array)
         .ok_or(())?;
-    if claims.len() > 10 {
+    let entities = value
+        .as_object()
+        .and_then(|object| object.get("entities"))
+        .and_then(Value::as_array)
+        .ok_or(())?;
+    if claims.len() > 10 || entities.len() > 10 {
         return Err(());
     }
     for claim in claims {
@@ -767,7 +784,71 @@ fn parse_claims_output(output: &str) -> Result<Vec<Value>, ()> {
             return Err(());
         }
     }
-    Ok(claims.clone())
+    for entity in entities {
+        let Some(object) = entity.as_object() else {
+            return Err(());
+        };
+        let surface = object
+            .get("surface_form")
+            .and_then(Value::as_str)
+            .ok_or(())?;
+        let kind = object
+            .get("entity_type")
+            .and_then(Value::as_str)
+            .ok_or(())?;
+        let quote = object.get("quote").and_then(Value::as_str).ok_or(())?;
+        let quote_start = object
+            .get("quote_start_offset")
+            .and_then(Value::as_u64)
+            .ok_or(())?;
+        let quote_end = object
+            .get("quote_end_offset")
+            .and_then(Value::as_u64)
+            .ok_or(())?;
+        let start = object
+            .get("mention_start_offset")
+            .and_then(Value::as_u64)
+            .ok_or(())?;
+        let end = object
+            .get("mention_end_offset")
+            .and_then(Value::as_u64)
+            .ok_or(())?;
+        if surface.trim().is_empty()
+            || quote.trim().is_empty()
+            || start < quote_start
+            || end > quote_end
+            || quote_start >= quote_end
+            || start >= end
+            || !matches!(kind, "company" | "security")
+            || object
+                .get("confidence_millis")
+                .and_then(Value::as_u64)
+                .is_none_or(|value| value > 1000)
+        {
+            return Err(());
+        }
+    }
+    Ok((claims.clone(), entities.clone()))
+}
+
+fn merge_entities(entities: Vec<Value>, limit: usize) -> Vec<Value> {
+    let mut seen = std::collections::HashSet::new();
+    let mut merged = Vec::new();
+    for entity in entities {
+        let key = entity
+            .get("surface_form")
+            .and_then(Value::as_str)
+            .map(normalize_claim)
+            .unwrap_or_default();
+        if key.is_empty() || !seen.insert(key) {
+            continue;
+        }
+        merged.push(entity);
+        if merged.len() >= limit {
+            break;
+        }
+    }
+    merged
 }
 
 #[cfg(test)]
@@ -784,20 +865,24 @@ mod tests {
     }
 
     #[test]
-    fn claim_output_parser_accepts_empty_results_and_rejects_malformed_claims() {
-        let claims = parse_claims_output(
-            "```json\n{\"claims\":[{\"text\":\"Policy remains restrictive.\",\"quote\":\"policy remains restrictive\"}]}\n```",
+    fn combined_output_parser_accepts_empty_results_and_rejects_malformed_records() {
+        let (claims, entities) = parse_extraction_output(
+            "```json\n{\"claims\":[{\"text\":\"Policy remains restrictive.\",\"quote\":\"policy remains restrictive\"}],\"entities\":[{\"surface_form\":\"NVIDIA\",\"entity_type\":\"company\",\"confidence_millis\":900,\"quote\":\"NVIDIA\",\"quote_start_offset\":0,\"quote_end_offset\":6,\"mention_start_offset\":0,\"mention_end_offset\":6}]}\n```",
         )
         .unwrap();
         assert_eq!(claims.len(), 1);
-        assert_eq!(parse_claims_output("{\"claims\":[]}"), Ok(Vec::new()));
-        assert_eq!(parse_claims_output("not json"), Err(()));
+        assert_eq!(entities.len(), 1);
         assert_eq!(
-            parse_claims_output("{\"claims\":[{\"text\":\"\"}]}"),
+            parse_extraction_output("{\"claims\":[],\"entities\":[]}"),
+            Ok((Vec::new(), Vec::new()))
+        );
+        assert_eq!(parse_extraction_output("not json"), Err(()));
+        assert_eq!(
+            parse_extraction_output("{\"claims\":[{\"text\":\"\"}],\"entities\":[]}"),
             Err(())
         );
         assert_eq!(
-            parse_claims_output("{\"claims\":[{\"text\":\"A claim\"}]}"),
+            parse_extraction_output("{\"claims\":[],\"entities\":[{\"surface_form\":\"NVDA\",\"entity_type\":\"company\",\"confidence_millis\":900,\"quote\":\"NVDA\",\"quote_start_offset\":0,\"quote_end_offset\":4,\"mention_start_offset\":8,\"mention_end_offset\":4}]}"),
             Err(())
         );
     }
@@ -835,9 +920,10 @@ mod tests {
 
     #[test]
     fn ansi_codes_do_not_break_cli_json_parsing() {
-        let output = "\u{1b}[0m> build · gpt-5-nano\u{1b}[0m\n{\"claims\":[{\"text\":\"Rates stay high.\",\"quote\":\"Rates stay high.\"}]}\n";
-        let claims = parse_claims_output(output).unwrap();
+        let output = "\u{1b}[0m> build · gpt-5-nano\u{1b}[0m\n{\"claims\":[{\"text\":\"Rates stay high.\",\"quote\":\"Rates stay high.\"}],\"entities\":[]}\n";
+        let (claims, entities) = parse_extraction_output(output).unwrap();
         assert_eq!(claims.len(), 1);
+        assert!(entities.is_empty());
         assert_eq!(strip_ansi("\u{1b}[31mred\u{1b}[0m"), "red");
     }
 
@@ -888,6 +974,18 @@ mod tests {
         let merged = merge_claims(shifted, 10);
         assert_eq!(merged.len(), 2);
         assert_eq!(merged[1]["text"], json!("Nvidia beat estimates."));
+    }
+
+    #[test]
+    fn entity_offsets_are_rebased_and_duplicate_surface_candidates_are_merged() {
+        let entities = vec![
+            json!({"surface_form":"NVIDIA", "quote_start_offset":1, "quote_end_offset":20, "mention_start_offset":4, "mention_end_offset":10}),
+            json!({"surface_form":"nvidia", "quote_start_offset":2, "quote_end_offset":21, "mention_start_offset":5, "mention_end_offset":11}),
+        ];
+        let shifted = shift_claim_offsets(entities, 1_000);
+        assert_eq!(shifted[0]["quote_start_offset"], json!(1_001));
+        assert_eq!(shifted[0]["mention_start_offset"], json!(1_004));
+        assert_eq!(merge_entities(shifted, MAX_MERGED_ENTITIES).len(), 1);
     }
 
     #[test]

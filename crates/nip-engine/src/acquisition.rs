@@ -165,7 +165,8 @@ pub fn resolve_source_bindings(
             binding.source_id = None;
             binding.state = "ambiguous".to_owned();
             binding.match_basis = Some("multiple_enabled_profiles_match_source".to_owned());
-            binding.detail = "multiple enabled podcast profiles match this NIP source feed URL".to_owned();
+            binding.detail =
+                "multiple enabled podcast profiles match this NIP source feed URL".to_owned();
         }
     }
     bindings

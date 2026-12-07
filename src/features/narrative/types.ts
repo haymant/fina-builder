@@ -101,6 +101,73 @@ export interface NipEntityInstrumentMapping {
   blocking_reasons: string[]
 }
 
+export interface NipEntityMentionEvidence {
+  payload_kind: string
+  payload_hash: string
+  quote: string
+  start_offset: number
+  end_offset: number
+}
+
+export interface NipEntityMentionModelProvenance {
+  provider_kind: string
+  provider_id: string | null
+  model: string
+  reasoning_effort: string | null
+  prompt_version: string
+  confidence_millis: number
+}
+
+export interface NipEntityMention {
+  mention_id: string
+  event_id: string
+  source_id: string
+  worker_site_id: string
+  worker_item_id: string
+  worker_entity_id: string
+  surface_form: string
+  producer_entity_type: string
+  canonical_id_hint: string
+  ticker_hint: string | null
+  resolved_entity_id: string | null
+  resolution_status: string
+  known_at: string
+  evidence: NipEntityMentionEvidence[]
+  model_provenance?: NipEntityMentionModelProvenance | null
+}
+
+export interface NipCanonicalEntity {
+  entity_id: string
+  entity_kind: string
+  display_name: string
+  created_by: string
+  created_at: string
+}
+
+export interface NipFeatureValue {
+  feature_key: string
+  definition_version: number
+  unit: string
+  value_numeric: number | null
+  availability: string
+  sample_count: number
+  quality_flags: string[]
+}
+
+export interface NipFeatureSnapshot {
+  feature_run_id: string
+  entity_id: string
+  window_start: string
+  window_end: string
+  as_of: string
+  known_at: string
+  input_hash: string
+  definition_set_hash: string
+  claim_count: number
+  source_count: number
+  features: NipFeatureValue[]
+}
+
 export interface NipSymbolMasterBoundary {
   symbol: string
   market: string

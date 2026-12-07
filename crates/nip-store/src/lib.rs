@@ -58,7 +58,9 @@ const MIGRATION_29: &str = include_str!("../migrations/0029_fina_worker_schedule
 const MIGRATION_30: &str = include_str!("../migrations/0030_narrative_build_results.sql");
 const MIGRATION_31: &str = include_str!("../migrations/0031_podcast_transcription_jobs.sql");
 const MIGRATION_32: &str = include_str!("../migrations/0032_nip_entity_instrument_bridge.sql");
-const LATEST_SCHEMA_VERSION: u32 = 32;
+const MIGRATION_33: &str = include_str!("../migrations/0033_llm_entity_provenance.sql");
+const MIGRATION_34: &str = include_str!("../migrations/0034_backfill_llm_claim_review_projection.sql");
+const LATEST_SCHEMA_VERSION: u32 = 34;
 mod fina_runtime;
 mod fina_runtime_ext;
 pub use fina_runtime::{FinaJob, FinaJobItem, FinaWorker, FinaWorkerDraft, FinaWorkerSource};
@@ -444,6 +446,16 @@ pub struct NipEntityMentionEvidenceRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NipEntityMentionModelProvenance {
+    pub provider_kind: String,
+    pub provider_id: Option<String>,
+    pub model: String,
+    pub reasoning_effort: Option<String>,
+    pub prompt_version: String,
+    pub confidence_millis: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NipEntityMentionRecord {
     pub mention_id: String,
     pub event_id: String,
@@ -459,6 +471,35 @@ pub struct NipEntityMentionRecord {
     pub resolution_status: String,
     pub known_at: DateTime<Utc>,
     pub evidence: Vec<NipEntityMentionEvidenceRecord>,
+    pub model_provenance: Option<NipEntityMentionModelProvenance>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NipLlmEntityCandidateDraft {
+    pub surface_form: String,
+    pub canonical_name_hint: Option<String>,
+    pub entity_type: String,
+    pub ticker_hint: Option<String>,
+    pub confidence_millis: u16,
+    pub quote: String,
+    pub quote_start_offset: u32,
+    pub quote_end_offset: u32,
+    pub start_offset: u32,
+    pub end_offset: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NipLlmExtractionDraft {
+    pub event_id: String,
+    pub extraction_run_id: String,
+    pub provider_kind: String,
+    pub provider_id: Option<String>,
+    pub model: String,
+    pub reasoning_effort: Option<String>,
+    pub prompt_version: String,
+    pub claims: Vec<ClaimRecord>,
+    pub entities: Vec<NipLlmEntityCandidateDraft>,
+    pub extracted_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -906,6 +947,23 @@ impl Store {
             "UPDATE nip_sources SET rights_status = 'approved', rights_statement = ?, updated_at = ?
              WHERE source_id = ? AND state = 'active'",
             params![rights_statement.trim(), now, source_id],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Set the canonical rights review status for an existing active source.
+    pub fn set_fina_source_rights_status(
+        &mut self,
+        source_id: &str,
+        rights_status: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool, StoreError> {
+        if !matches!(rights_status, "unreviewed" | "approved" | "blocked") {
+            return Err(StoreError::InvalidFinaSiteProfile);
+        }
+        let changed = self.connection.execute(
+            "UPDATE nip_sources SET rights_status = ?, updated_at = ? WHERE source_id = ? AND state = 'active'",
+            params![rights_status, now, source_id],
         )?;
         Ok(changed == 1)
     }
@@ -2759,7 +2817,11 @@ impl Store {
         }
         let transaction = self.connection.transaction()?;
         let exists: bool = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM nip_claim_annotations WHERE claim_id = ?)",
+            "SELECT EXISTS(
+                 SELECT 1 FROM nip_claims c
+                 JOIN nip_claim_annotations a ON a.claim_id = c.claim_id
+                 WHERE c.claim_id = ?
+             )",
             params![claim_id],
             |row| row.get(0),
         )?;
@@ -2959,6 +3021,19 @@ impl Store {
                 _ => "unresolved",
             }
             .to_owned();
+            let model_provenance = self.connection.query_row(
+                "SELECT provider_kind, provider_id, model, reasoning_effort, prompt_version, confidence_millis
+                 FROM nip_entity_mention_model_provenance WHERE mention_id = ?",
+                params![mention_id],
+                |row| Ok(NipEntityMentionModelProvenance {
+                    provider_kind: row.get(0)?,
+                    provider_id: row.get(1)?,
+                    model: row.get(2)?,
+                    reasoning_effort: row.get(3)?,
+                    prompt_version: row.get(4)?,
+                    confidence_millis: row.get::<_, i32>(5)?.clamp(0, 1000) as u16,
+                }),
+            ).optional()?;
             mentions.push(NipEntityMentionRecord {
                 mention_id,
                 event_id,
@@ -2978,6 +3053,7 @@ impl Store {
                 resolution_status,
                 known_at,
                 evidence,
+                model_provenance,
             });
         }
         Ok(mentions)
@@ -3034,13 +3110,37 @@ impl Store {
         };
         let mut statement = self.connection.prepare(query)?;
         let rows = if include_history {
-            statement.query_map(params![entity_id, entity_id, snapshot, i64::from(limit), i64::from(offset)], mapping_row)
+            statement.query_map(
+                params![
+                    entity_id,
+                    entity_id,
+                    snapshot,
+                    i64::from(limit),
+                    i64::from(offset)
+                ],
+                mapping_row,
+            )
         } else {
-            statement.query_map(params![entity_id, entity_id, snapshot, snapshot, i64::from(limit), i64::from(offset)], mapping_row)
+            statement.query_map(
+                params![
+                    entity_id,
+                    entity_id,
+                    snapshot,
+                    snapshot,
+                    i64::from(limit),
+                    i64::from(offset)
+                ],
+                mapping_row,
+            )
         }?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(StoreError::from).map(|records| {
-            records.into_iter().map(|record| mapping_with_eligibility(record, snapshot)).collect()
-        })
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StoreError::from)
+            .map(|records| {
+                records
+                    .into_iter()
+                    .map(|record| mapping_with_eligibility(record, snapshot))
+                    .collect()
+            })
     }
 
     /// Validate the PIT inputs for the NIP-native equity export before any
@@ -3056,7 +3156,10 @@ impl Store {
             || request.symbols.len() > 200
             || request.start > request.end
             || request.trading_days.is_empty()
-            || request.trading_days.windows(2).any(|days| days[0] >= days[1])
+            || request
+                .trading_days
+                .windows(2)
+                .any(|days| days[0] >= days[1])
             || request
                 .trading_days
                 .iter()
@@ -3069,9 +3172,9 @@ impl Store {
                 let normalized = symbol.trim().to_ascii_uppercase();
                 normalized.is_empty()
                     || normalized.len() > 20
-                    || !normalized
-                        .chars()
-                        .all(|character| character.is_ascii_alphanumeric() || character == '.' || character == '-')
+                    || !normalized.chars().all(|character| {
+                        character.is_ascii_alphanumeric() || character == '.' || character == '-'
+                    })
             })
         {
             return Err(StoreError::InvalidNipEquityExport);
@@ -3110,7 +3213,10 @@ impl Store {
             }
         }
         if mappings.is_empty() {
-            diagnostics.push("no accepted point-in-time mapping is available; export must fail closed".to_owned());
+            diagnostics.push(
+                "no accepted point-in-time mapping is available; export must fail closed"
+                    .to_owned(),
+            );
         }
         Ok(NipEquityExportPlan {
             schema: "nip-v1".to_owned(),
@@ -3158,9 +3264,8 @@ impl Store {
         let final_dir = export_base.join(format!("export-{}", &export_key[..24]));
         let manifest_path = final_dir.join("manifest.json");
         if manifest_path.exists() {
-            let manifest: NipEquityExportManifest = serde_json::from_slice(
-                &fs::read(&manifest_path).map_err(StoreError::SnapshotIo)?,
-            )?;
+            let manifest: NipEquityExportManifest =
+                serde_json::from_slice(&fs::read(&manifest_path).map_err(StoreError::SnapshotIo)?)?;
             return Ok(NipEquityExportResult {
                 manifest_path: manifest_path.to_string_lossy().into_owned(),
                 manifest_sha256: file_sha256(&manifest_path)?,
@@ -3179,9 +3284,13 @@ impl Store {
             let mut diagnostics = plan.diagnostics.clone();
             let mut definition_hashes = HashSet::new();
             let mut rows_total = 0u32;
-            let mut mappings_by_symbol: HashMap<String, Vec<&NipEquityExportPlanMapping>> = HashMap::new();
+            let mut mappings_by_symbol: HashMap<String, Vec<&NipEquityExportPlanMapping>> =
+                HashMap::new();
             for mapping in &plan.mappings {
-                mappings_by_symbol.entry(mapping.symbol.clone()).or_default().push(mapping);
+                mappings_by_symbol
+                    .entry(mapping.symbol.clone())
+                    .or_default()
+                    .push(mapping);
             }
             for (symbol, mappings) in mappings_by_symbol {
                 let mut rows = Vec::new();
@@ -3189,7 +3298,9 @@ impl Store {
                 for trading_day in &plan.trading_days {
                     let snapshot_at = new_york_wall_clock_utc(*trading_day, 9)?;
                     if snapshot_at > plan.as_of {
-                        diagnostics.push(format!("{symbol}: snapshot {snapshot_at} is after as_of and was skipped"));
+                        diagnostics.push(format!(
+                            "{symbol}: snapshot {snapshot_at} is after as_of and was skipped"
+                        ));
                         continue;
                     }
                     let previous_day = plan
@@ -3199,7 +3310,9 @@ impl Store {
                         .find(|candidate| **candidate < *trading_day)
                         .copied();
                     let Some(previous_day) = previous_day else {
-                        diagnostics.push(format!("{symbol}: no prior trading day for {trading_day}; row skipped"));
+                        diagnostics.push(format!(
+                            "{symbol}: no prior trading day for {trading_day}; row skipped"
+                        ));
                         continue;
                     };
                     let attachment = new_york_wall_clock_utc(previous_day, 16)?;
@@ -3227,11 +3340,17 @@ impl Store {
                         .iter()
                         .enumerate()
                         {
-                            let feature = snapshot.features.iter().find(|feature| feature.feature_key == *key);
+                            let feature = snapshot
+                                .features
+                                .iter()
+                                .find(|feature| feature.feature_key == *key);
                             if feature.and_then(|feature| feature.value_numeric).is_none() {
                                 all_available = false;
                             } else {
-                                totals[index] += feature.and_then(|feature| feature.value_numeric).unwrap_or_default() as i64;
+                                totals[index] += feature
+                                    .and_then(|feature| feature.value_numeric)
+                                    .unwrap_or_default()
+                                    as i64;
                                 observed = true;
                             }
                         }
@@ -3253,7 +3372,9 @@ impl Store {
                     }));
                 }
                 if rows.is_empty() {
-                    diagnostics.push(format!("{symbol}: no rows were eligible at the requested as_of"));
+                    diagnostics.push(format!(
+                        "{symbol}: no rows were eligible at the requested as_of"
+                    ));
                     continue;
                 }
                 self.connection.execute(
@@ -3274,16 +3395,25 @@ impl Store {
                         ],
                     )?;
                 }
-                let relative = format!("features/market={}/timeframe=1d/family=nip/symbol={symbol}.parquet", plan.market);
+                let relative = format!(
+                    "features/market={}/timeframe=1d/family=nip/symbol={symbol}.parquet",
+                    plan.market
+                );
                 let output = staging.join(&relative);
                 if let Some(parent) = output.parent() {
                     fs::create_dir_all(parent).map_err(StoreError::SnapshotIo)?;
                 }
                 self.connection.execute(
-                    &format!("COPY nip_equity_export_rows TO {} (FORMAT PARQUET, COMPRESSION ZSTD)", sql_string_literal(&output)),
+                    &format!(
+                        "COPY nip_equity_export_rows TO {} (FORMAT PARQUET, COMPRESSION ZSTD)",
+                        sql_string_literal(&output)
+                    ),
                     [],
                 )?;
-                let mapping_revision_ids = mappings.iter().map(|mapping| mapping.mapping_id.clone()).collect::<Vec<_>>();
+                let mapping_revision_ids = mappings
+                    .iter()
+                    .map(|mapping| mapping.mapping_id.clone())
+                    .collect::<Vec<_>>();
                 files.push(NipEquityExportFile {
                     symbol: symbol.clone(),
                     path: relative,
@@ -3322,17 +3452,25 @@ impl Store {
                 reconstruction: plan.reconstruction,
                 definition_set_hash: hex_digest(definition_hashes.join("\0").as_bytes()),
                 mapping_snapshot_hash,
-                symbols: request.symbols.iter().map(|symbol| symbol.trim().to_ascii_uppercase()).collect(),
+                symbols: request
+                    .symbols
+                    .iter()
+                    .map(|symbol| symbol.trim().to_ascii_uppercase())
+                    .collect(),
                 files,
                 skipped_symbols: plan.skipped_symbols,
                 rows_total,
                 diagnostics,
             };
             let manifest_path = staging.join("manifest.json");
-            fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?).map_err(StoreError::SnapshotIo)?;
+            fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?)
+                .map_err(StoreError::SnapshotIo)?;
             fs::rename(&staging, &final_dir).map_err(StoreError::SnapshotIo)?;
             Ok(NipEquityExportResult {
-                manifest_path: final_dir.join("manifest.json").to_string_lossy().into_owned(),
+                manifest_path: final_dir
+                    .join("manifest.json")
+                    .to_string_lossy()
+                    .into_owned(),
                 manifest_sha256: file_sha256(&final_dir.join("manifest.json"))?,
                 export_dir: final_dir.to_string_lossy().into_owned(),
                 manifest,
@@ -3361,28 +3499,61 @@ impl Store {
         let symbol = draft.symbol.trim().to_ascii_uppercase();
         let master_symbol = symbol_master.symbol.trim().to_ascii_uppercase();
         let supported_asset = matches!(draft.asset_class.as_str(), "equity" | "us_equity" | "etf");
-        if !nonempty(&draft.mapping_lineage_id) || draft.revision == 0 || !nonempty(&draft.entity_id)
-            || !nonempty(&draft.tradeac_instrument_id) || !nonempty(&symbol) || !nonempty(&draft.venue)
-            || !nonempty(&draft.market) || !nonempty(&draft.asset_class) || !nonempty(&draft.instrument_type)
-            || !matches!(draft.review_status.as_str(), "pending" | "accepted" | "rejected")
-            || !nonempty(&draft.reviewer) || !nonempty(&draft.reason)
-            || draft.valid_to.zip(draft.valid_from).is_some_and(|(to, from)| to <= from)
-            || symbol != master_symbol || draft.market != symbol_master.market || draft.venue != symbol_master.exchange
-            || draft.asset_class != symbol_master.asset_class || draft.instrument_type != symbol_master.instrument_type
-            || !symbol_master.tradable || !matches!(symbol_master.status.as_str(), "active" | "listed" | "tradable")
-            || !supported_asset || draft.evidence_refs.iter().any(|value| !nonempty(value))
-        { return Err(StoreError::InvalidNipEntityInstrumentMapping); }
+        if !nonempty(&draft.mapping_lineage_id)
+            || draft.revision == 0
+            || !nonempty(&draft.entity_id)
+            || !nonempty(&draft.tradeac_instrument_id)
+            || !nonempty(&symbol)
+            || !nonempty(&draft.venue)
+            || !nonempty(&draft.market)
+            || !nonempty(&draft.asset_class)
+            || !nonempty(&draft.instrument_type)
+            || !matches!(
+                draft.review_status.as_str(),
+                "pending" | "accepted" | "rejected"
+            )
+            || !nonempty(&draft.reviewer)
+            || !nonempty(&draft.reason)
+            || draft
+                .valid_to
+                .zip(draft.valid_from)
+                .is_some_and(|(to, from)| to <= from)
+            || symbol != master_symbol
+            || draft.market != symbol_master.market
+            || draft.venue != symbol_master.exchange
+            || draft.asset_class != symbol_master.asset_class
+            || draft.instrument_type != symbol_master.instrument_type
+            || !symbol_master.tradable
+            || !matches!(
+                symbol_master.status.as_str(),
+                "active" | "listed" | "tradable"
+            )
+            || !supported_asset
+            || draft.evidence_refs.iter().any(|value| !nonempty(value))
+        {
+            return Err(StoreError::InvalidNipEntityInstrumentMapping);
+        }
         let transaction = self.connection.transaction()?;
         let entity_exists: bool = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM nip_entities WHERE entity_id = ?)", params![draft.entity_id], |row| row.get(0))?;
-        if !entity_exists { return Err(StoreError::InvalidNipEntityInstrumentMapping); }
+            "SELECT EXISTS(SELECT 1 FROM nip_entities WHERE entity_id = ?)",
+            params![draft.entity_id],
+            |row| row.get(0),
+        )?;
+        if !entity_exists {
+            return Err(StoreError::InvalidNipEntityInstrumentMapping);
+        }
         let previous: Option<(String, i32)> = transaction.query_row(
             "SELECT mapping_id, revision FROM nip_entity_instruments WHERE COALESCE(mapping_lineage_id, mapping_id) = ? AND revision = ?",
             params![draft.mapping_lineage_id, i64::from(draft.revision.saturating_sub(1))],
             |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
         if draft.revision == 1 {
-            if draft.supersedes_mapping_id.is_some() { return Err(StoreError::InvalidNipEntityInstrumentMapping); }
-        } else if previous.as_ref().is_none_or(|row| draft.supersedes_mapping_id.as_deref() != Some(row.0.as_str())) {
+            if draft.supersedes_mapping_id.is_some() {
+                return Err(StoreError::InvalidNipEntityInstrumentMapping);
+            }
+        } else if previous
+            .as_ref()
+            .is_none_or(|row| draft.supersedes_mapping_id.as_deref() != Some(row.0.as_str()))
+        {
             return Err(StoreError::InvalidNipEntityInstrumentMapping);
         }
         let mapping_hash = mapping_hash(draft, &symbol);
@@ -3405,15 +3576,48 @@ impl Store {
                  AND COALESCE(?, TIMESTAMP '9999-12-31') > COALESCE(existing.valid_from, TIMESTAMP '1970-01-01')
                  AND existing.known_at <= ?)",
                 params![draft.entity_id, draft.mapping_lineage_id, draft.valid_to, draft.valid_from, known_at], |row| row.get(0))?;
-            if conflict { return Err(StoreError::InvalidNipEntityInstrumentMapping); }
+            if conflict {
+                return Err(StoreError::InvalidNipEntityInstrumentMapping);
+            }
         }
         let mapping_id = format!("nip-instrument-mapping-{}", &mapping_hash[7..39]);
-        let evidence_json = serde_json::to_string(&draft.evidence_refs).map_err(StoreError::AcquisitionPayloadSerialization)?;
+        let evidence_json = serde_json::to_string(&draft.evidence_refs)
+            .map_err(StoreError::AcquisitionPayloadSerialization)?;
         transaction.execute(
             "INSERT INTO nip_entity_instruments (mapping_id, mapping_lineage_id, revision, entity_id, tradeac_instrument_id, symbol, venue, market, asset_class, instrument_type, review_status, valid_from, valid_to, known_at, supersedes_mapping_id, reviewer, reason, evidence_json, mapping_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![mapping_id, draft.mapping_lineage_id, i64::from(draft.revision), draft.entity_id, draft.tradeac_instrument_id, symbol, draft.venue, draft.market, draft.asset_class, draft.instrument_type, draft.review_status, draft.valid_from, draft.valid_to, known_at, draft.supersedes_mapping_id, draft.reviewer, draft.reason, evidence_json, mapping_hash])?;
         transaction.commit()?;
-        let record = NipEntityInstrumentRecord { mapping_id, mapping_lineage_id: draft.mapping_lineage_id.clone(), revision: draft.revision, entity_id: draft.entity_id.clone(), tradeac_instrument_id: draft.tradeac_instrument_id.clone(), symbol, venue: draft.venue.clone(), market: draft.market.clone(), asset_class: draft.asset_class.clone(), instrument_type: draft.instrument_type.clone(), review_status: draft.review_status.clone(), valid_from: draft.valid_from, valid_to: draft.valid_to, known_at, supersedes_mapping_id: draft.supersedes_mapping_id.clone(), reviewer: draft.reviewer.clone(), reason: draft.reason.clone(), evidence_refs: draft.evidence_refs.clone(), mapping_hash, eligibility: if draft.review_status == "accepted" { "eligible".into() } else { "blocked".into() }, blocking_reasons: if draft.review_status == "accepted" { Vec::new() } else { vec![format!("review_status:{}", draft.review_status)] } };
+        let record = NipEntityInstrumentRecord {
+            mapping_id,
+            mapping_lineage_id: draft.mapping_lineage_id.clone(),
+            revision: draft.revision,
+            entity_id: draft.entity_id.clone(),
+            tradeac_instrument_id: draft.tradeac_instrument_id.clone(),
+            symbol,
+            venue: draft.venue.clone(),
+            market: draft.market.clone(),
+            asset_class: draft.asset_class.clone(),
+            instrument_type: draft.instrument_type.clone(),
+            review_status: draft.review_status.clone(),
+            valid_from: draft.valid_from,
+            valid_to: draft.valid_to,
+            known_at,
+            supersedes_mapping_id: draft.supersedes_mapping_id.clone(),
+            reviewer: draft.reviewer.clone(),
+            reason: draft.reason.clone(),
+            evidence_refs: draft.evidence_refs.clone(),
+            mapping_hash,
+            eligibility: if draft.review_status == "accepted" {
+                "eligible".into()
+            } else {
+                "blocked".into()
+            },
+            blocking_reasons: if draft.review_status == "accepted" {
+                Vec::new()
+            } else {
+                vec![format!("review_status:{}", draft.review_status)]
+            },
+        };
         Ok(record)
     }
 
@@ -4404,6 +4608,246 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()
     }
 
+    pub fn store_llm_extraction(
+        &mut self,
+        draft: &NipLlmExtractionDraft,
+    ) -> Result<(), StoreError> {
+        if draft.event_id.trim().is_empty()
+            || draft.extraction_run_id.trim().is_empty()
+            || draft.provider_kind.trim().is_empty()
+            || draft.model.trim().is_empty()
+            || draft.prompt_version.trim().is_empty()
+            || draft.entities.len() > 100
+        {
+            return Err(StoreError::InvalidEvent);
+        }
+        let event = self
+            .event(&draft.event_id)?
+            .ok_or(StoreError::InvalidEvent)?;
+        let text = event
+            .content_text
+            .as_deref()
+            .ok_or(StoreError::InvalidEvent)?;
+        for candidate in &draft.entities {
+            if candidate.surface_form.trim().is_empty()
+                || candidate.quote.trim().is_empty()
+                || candidate.confidence_millis > 1_000
+                || !span_matches_text(
+                    text,
+                    &candidate.quote,
+                    candidate.quote_start_offset,
+                    candidate.quote_end_offset,
+                )
+                || !span_matches_text(
+                    text,
+                    &candidate.surface_form,
+                    candidate.start_offset,
+                    candidate.end_offset,
+                )
+                || candidate.start_offset < candidate.quote_start_offset
+                || candidate.end_offset > candidate.quote_end_offset
+            {
+                return Err(StoreError::InvalidEvent);
+            }
+        }
+
+        let transaction = self.connection.transaction()?;
+        let output_hash = hex_digest(
+            draft
+                .entities
+                .iter()
+                .map(|candidate| {
+                    format!(
+                        "{}\0{}\0{}\0{}\0{}",
+                        candidate.surface_form,
+                        candidate.quote,
+                        candidate.start_offset,
+                        candidate.end_offset,
+                        candidate.ticker_hint.as_deref().unwrap_or_default()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\0")
+                .as_bytes(),
+        );
+        transaction.execute(
+            "INSERT INTO nip_derivation_runs
+                (derivation_run_id, event_id, source_id, worker_site_id, worker_item_id,
+                 worker_run_id, producer_name, producer_version, contract_version, output_hash,
+                 run_payload_hash, claim_status, entity_status, claim_count, entity_count,
+                 claim_windows_covered, entity_windows_covered, availability, started_at,
+                 completed_at, known_at)
+             VALUES (?, ?, ?, 'riga-llm-bridge', ?, ?, 'riga_llm_entity_claim_extraction',
+                 'v1', 1, ?, ?, 'complete', 'complete', ?, ?, 1, 1, 'live', ?, ?, ?)
+             ON CONFLICT (derivation_run_id) DO NOTHING",
+            params![
+                draft.extraction_run_id,
+                draft.event_id,
+                event.source_id.as_str(),
+                draft.event_id,
+                draft.extraction_run_id,
+                output_hash,
+                output_hash,
+                draft.claims.len() as i32,
+                draft.entities.len() as i32,
+                draft.extracted_at,
+                draft.extracted_at,
+                draft.extracted_at,
+            ],
+        )?;
+
+        for claim in &draft.claims {
+            transaction.execute(
+                "INSERT INTO nip_claims (claim_id, claim_text, speaker_or_author, confidence_millis,
+                    extraction_run_id, provider, model, prompt_version, provider_kind,
+                    provider_profile_id, reasoning_effort, extracted_at, extraction_tier, review_status)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT (claim_id) DO UPDATE SET claim_text = excluded.claim_text,
+                    speaker_or_author = excluded.speaker_or_author, confidence_millis = excluded.confidence_millis,
+                    extraction_run_id = excluded.extraction_run_id, provider = excluded.provider,
+                    model = excluded.model, prompt_version = excluded.prompt_version,
+                    provider_kind = excluded.provider_kind, provider_profile_id = excluded.provider_profile_id,
+                    reasoning_effort = excluded.reasoning_effort, extracted_at = excluded.extracted_at",
+                params![
+                    claim.claim_id, claim.claim_text, claim.speaker_or_author,
+                    claim.confidence_millis as i32, claim.extraction_run_id, claim.provider,
+                    claim.model, claim.prompt_version, claim.provider_kind, claim.provider_profile_id,
+                    claim.reasoning_effort, claim.extracted_at,
+                    claim.extraction_tier.map(ExtractionTier::as_str),
+                    claim.review_status.map(ClaimReviewStatus::as_str),
+                ],
+            )?;
+            for evidence in &claim.evidence {
+                transaction.execute(
+                    "INSERT INTO nip_claim_evidence (claim_id, event_id, quote, start_offset, end_offset)
+                     VALUES (?, ?, ?, ?, ?) ON CONFLICT (claim_id, event_id) DO UPDATE SET
+                     quote = excluded.quote, start_offset = excluded.start_offset, end_offset = excluded.end_offset",
+                    params![claim.claim_id, evidence.event_id.as_str(), evidence.quote,
+                        evidence.start_offset.map(|value| value as i32),
+                        evidence.end_offset.map(|value| value as i32)],
+                )?;
+            }
+            // Keep the original LLM claim as the source record above. This
+            // normalized projection is what the append-only review and
+            // point-in-time snapshot pipelines consume.
+            transaction.execute(
+                "INSERT INTO nip_claim_annotations
+                    (claim_id, derivation_run_id, worker_site_id, worker_item_id,
+                     worker_claim_id, subject, predicate, object, claim_text_origin,
+                     claim_type, polarity, certainty_millis, horizon, magnitude_millis,
+                     attribution, valid_from, valid_to, availability, known_at, source_output_hash)
+                 VALUES (?, ?, 'riga-llm-bridge', ?, ?, ?, 'asserts', ?, 'producer_paraphrase',
+                         'assertion', 'neutral', ?, NULL, NULL, ?, ?, NULL, 'live', ?, ?)
+                 ON CONFLICT (claim_id) DO UPDATE SET
+                    derivation_run_id = excluded.derivation_run_id,
+                    worker_item_id = excluded.worker_item_id,
+                    worker_claim_id = excluded.worker_claim_id,
+                    subject = excluded.subject, predicate = excluded.predicate,
+                    object = excluded.object, certainty_millis = excluded.certainty_millis,
+                    attribution = excluded.attribution, valid_from = excluded.valid_from,
+                    known_at = excluded.known_at, source_output_hash = excluded.source_output_hash",
+                params![
+                    claim.claim_id,
+                    draft.extraction_run_id,
+                    draft.event_id,
+                    claim.claim_id,
+                    claim.speaker_or_author.as_deref().unwrap_or("unknown"),
+                    claim.claim_text,
+                    claim.confidence_millis as i32,
+                    claim.speaker_or_author,
+                    event.times.published_at.unwrap_or(draft.extracted_at),
+                    draft.extracted_at,
+                    output_hash,
+                ],
+            )?;
+        }
+        let mut mention_spans = Vec::with_capacity(draft.entities.len());
+        for candidate in &draft.entities {
+            let identity = format!(
+                "{}\0{}\0{}\0{}",
+                draft.extraction_run_id,
+                candidate.surface_form,
+                candidate.start_offset,
+                candidate.end_offset
+            );
+            let suffix = &hex_digest(identity.as_bytes())[..32];
+            let mention_id = format!("nip-llm-mention-{suffix}");
+            let worker_entity_id = format!("llm-entity-{suffix}");
+            let canonical_hint = candidate
+                .canonical_name_hint
+                .as_deref()
+                .unwrap_or(&candidate.surface_form);
+            transaction.execute(
+                "INSERT INTO nip_entity_mentions
+                    (mention_id, derivation_run_id, event_id, source_id, worker_site_id, worker_item_id,
+                     worker_entity_id, surface_form, producer_entity_type, canonical_id_hint, ticker_hint,
+                     availability, known_at)
+                 VALUES (?, ?, ?, ?, 'riga-llm-bridge', ?, ?, ?, ?, ?, ?, 'live', ?)
+                 ON CONFLICT (mention_id) DO NOTHING",
+                params![mention_id, draft.extraction_run_id, draft.event_id, event.source_id.as_str(),
+                    draft.event_id, worker_entity_id, candidate.surface_form, candidate.entity_type,
+                    canonical_hint, candidate.ticker_hint, draft.extracted_at],
+            )?;
+            transaction.execute(
+                "INSERT INTO nip_entity_mention_evidence
+                    (mention_id, evidence_ordinal, payload_kind, payload_hash, quote, start_offset, end_offset)
+                 VALUES (?, 0, 'item_content', ?, ?, ?, ?) ON CONFLICT (mention_id, evidence_ordinal)
+                 DO UPDATE SET payload_hash = excluded.payload_hash, quote = excluded.quote,
+                    start_offset = excluded.start_offset, end_offset = excluded.end_offset",
+                params![mention_id, event.content_hash, candidate.quote,
+                    candidate.quote_start_offset as i32, candidate.quote_end_offset as i32],
+            )?;
+            transaction.execute(
+                "INSERT INTO nip_entity_mention_model_provenance
+                    (mention_id, provider_kind, provider_id, model, reasoning_effort, prompt_version,
+                     confidence_millis, mention_start_offset, mention_end_offset)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (mention_id) DO UPDATE SET
+                    provider_kind = excluded.provider_kind, provider_id = excluded.provider_id,
+                    model = excluded.model, reasoning_effort = excluded.reasoning_effort,
+                    prompt_version = excluded.prompt_version, confidence_millis = excluded.confidence_millis,
+                    mention_start_offset = excluded.mention_start_offset, mention_end_offset = excluded.mention_end_offset",
+                params![mention_id, draft.provider_kind, draft.provider_id, draft.model,
+                    draft.reasoning_effort, draft.prompt_version, candidate.confidence_millis as i32,
+                    candidate.start_offset as i32, candidate.end_offset as i32],
+            )?;
+            mention_spans.push((mention_id, candidate.start_offset, candidate.end_offset));
+        }
+        // Link only when the exact Unicode mention span is contained by the
+        // claim's retained evidence span. Name/ticker hints are deliberately
+        // not used for linkage; no semantic role was produced, so `other` is
+        // the honest role rather than an invented subject/object relation.
+        for claim in &draft.claims {
+            for evidence in &claim.evidence {
+                if evidence.event_id.as_str() != draft.event_id {
+                    continue;
+                }
+                let (Some(evidence_start), Some(evidence_end)) =
+                    (evidence.start_offset, evidence.end_offset)
+                else {
+                    continue;
+                };
+                for (mention_id, mention_start, mention_end) in &mention_spans {
+                    if *mention_start >= evidence_start && *mention_end <= evidence_end {
+                        transaction.execute(
+                            "INSERT INTO nip_claim_entity_links
+                                (claim_id, mention_id, role, derivation_run_id, known_at)
+                             VALUES (?, ?, 'other', ?, ?)
+                             ON CONFLICT (claim_id, mention_id, role) DO NOTHING",
+                            params![
+                                claim.claim_id,
+                                mention_id,
+                                draft.extraction_run_id,
+                                draft.extracted_at
+                            ],
+                        )?;
+                    }
+                }
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
     pub fn store_claim(&mut self, claim: &ClaimRecord) -> Result<(), StoreError> {
         if claim.claim_text.trim().is_empty() || claim.extraction_run_id.trim().is_empty() {
             return Err(StoreError::InvalidEvent);
@@ -5261,8 +5705,7 @@ impl Store {
         for row in rows {
             let (source, transcript, quote, start, end) = row?;
             found = true;
-            let (Some(quote), Some(start), Some(end)) = (quote, start, end)
-            else {
+            let (Some(quote), Some(start), Some(end)) = (quote, start, end) else {
                 return Ok(false);
             };
             let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) else {
@@ -6853,7 +7296,12 @@ impl Store {
         let refs = statement
             .query_map(
                 params![scene_id, scene_revision as i32, limit.clamp(1, 500) as i32],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i32>(1)?.max(0) as u32)),
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i32>(1)?.max(0) as u32,
+                    ))
+                },
             )?
             .collect::<duckdb::Result<Vec<_>>>()?;
         refs.into_iter()
@@ -8382,7 +8830,14 @@ fn validate_video_evidence(
                     [content.as_deref(), transcript.as_deref()]
                         .into_iter()
                         .flatten()
-                        .any(|text| Store::unicode_character_span_matches(text, quote, start_usize, end_usize))
+                        .any(|text| {
+                            Store::unicode_character_span_matches(
+                                text,
+                                quote,
+                                start_usize,
+                                end_usize,
+                            )
+                        })
                 })
             }
             "claim" => {
@@ -8416,7 +8871,14 @@ fn validate_video_evidence(
                         && [source.as_deref(), transcript.as_deref()]
                             .into_iter()
                             .flatten()
-                            .any(|text| Store::unicode_character_span_matches(text, quote, start_usize, end_usize))
+                            .any(|text| {
+                                Store::unicode_character_span_matches(
+                                    text,
+                                    quote,
+                                    start_usize,
+                                    end_usize,
+                                )
+                            })
                     {
                         matched = true;
                         break;
@@ -8625,6 +9087,19 @@ fn apply_migrations_through(
     }
     if current_version < 32 && target_version >= 32 {
         apply_migration(connection, 32, "nip_entity_instrument_bridge", MIGRATION_32)?;
+        applied_any = true;
+    }
+    if current_version < 33 && target_version >= 33 {
+        apply_migration(connection, 33, "llm_entity_provenance", MIGRATION_33)?;
+        applied_any = true;
+    }
+    if current_version < 34 && target_version >= 34 {
+        apply_migration(
+            connection,
+            34,
+            "backfill_llm_claim_review_projection",
+            MIGRATION_34,
+        )?;
         applied_any = true;
     }
     if applied_any {
@@ -9369,38 +9844,98 @@ struct NipEntityInstrumentRaw {
 
 fn mapping_row(row: &duckdb::Row<'_>) -> duckdb::Result<NipEntityInstrumentRaw> {
     Ok(NipEntityInstrumentRaw {
-        mapping_id: row.get(0)?, mapping_lineage_id: row.get(1)?, revision: row.get(2)?,
-        entity_id: row.get(3)?, tradeac_instrument_id: row.get(4)?, symbol: row.get(5)?,
-        venue: row.get(6)?, market: row.get(7)?, asset_class: row.get(8)?, instrument_type: row.get(9)?,
-        review_status: row.get(10)?, valid_from: row.get(11)?, valid_to: row.get(12)?, known_at: row.get(13)?,
-        supersedes_mapping_id: row.get(14)?, reviewer: row.get(15)?, reason: row.get(16)?,
-        evidence_json: row.get(17)?, mapping_hash: row.get(18)?,
+        mapping_id: row.get(0)?,
+        mapping_lineage_id: row.get(1)?,
+        revision: row.get(2)?,
+        entity_id: row.get(3)?,
+        tradeac_instrument_id: row.get(4)?,
+        symbol: row.get(5)?,
+        venue: row.get(6)?,
+        market: row.get(7)?,
+        asset_class: row.get(8)?,
+        instrument_type: row.get(9)?,
+        review_status: row.get(10)?,
+        valid_from: row.get(11)?,
+        valid_to: row.get(12)?,
+        known_at: row.get(13)?,
+        supersedes_mapping_id: row.get(14)?,
+        reviewer: row.get(15)?,
+        reason: row.get(16)?,
+        evidence_json: row.get(17)?,
+        mapping_hash: row.get(18)?,
     })
 }
 
-fn mapping_with_eligibility(raw: NipEntityInstrumentRaw, as_of: DateTime<Utc>) -> NipEntityInstrumentRecord {
+fn mapping_with_eligibility(
+    raw: NipEntityInstrumentRaw,
+    as_of: DateTime<Utc>,
+) -> NipEntityInstrumentRecord {
     let mut blocking_reasons = Vec::new();
-    if raw.review_status != "accepted" { blocking_reasons.push(format!("review_status:{}", raw.review_status)); }
-    if raw.valid_from.is_some_and(|value| value > as_of) { blocking_reasons.push("not_effective_yet".into()); }
-    if raw.valid_to.is_some_and(|value| value <= as_of) { blocking_reasons.push("expired".into()); }
+    if raw.review_status != "accepted" {
+        blocking_reasons.push(format!("review_status:{}", raw.review_status));
+    }
+    if raw.valid_from.is_some_and(|value| value > as_of) {
+        blocking_reasons.push("not_effective_yet".into());
+    }
+    if raw.valid_to.is_some_and(|value| value <= as_of) {
+        blocking_reasons.push("expired".into());
+    }
     let evidence_refs = serde_json::from_str(&raw.evidence_json).unwrap_or_default();
     NipEntityInstrumentRecord {
-        mapping_id: raw.mapping_id, mapping_lineage_id: raw.mapping_lineage_id, revision: raw.revision.max(0) as u32,
-        entity_id: raw.entity_id, tradeac_instrument_id: raw.tradeac_instrument_id, symbol: raw.symbol,
-        venue: raw.venue, market: raw.market, asset_class: raw.asset_class, instrument_type: raw.instrument_type,
-        review_status: raw.review_status, valid_from: raw.valid_from, valid_to: raw.valid_to, known_at: raw.known_at,
-        supersedes_mapping_id: raw.supersedes_mapping_id, reviewer: raw.reviewer, reason: raw.reason,
-        evidence_refs, mapping_hash: raw.mapping_hash, eligibility: if blocking_reasons.is_empty() { "eligible".into() } else { "blocked".into() },
+        mapping_id: raw.mapping_id,
+        mapping_lineage_id: raw.mapping_lineage_id,
+        revision: raw.revision.max(0) as u32,
+        entity_id: raw.entity_id,
+        tradeac_instrument_id: raw.tradeac_instrument_id,
+        symbol: raw.symbol,
+        venue: raw.venue,
+        market: raw.market,
+        asset_class: raw.asset_class,
+        instrument_type: raw.instrument_type,
+        review_status: raw.review_status,
+        valid_from: raw.valid_from,
+        valid_to: raw.valid_to,
+        known_at: raw.known_at,
+        supersedes_mapping_id: raw.supersedes_mapping_id,
+        reviewer: raw.reviewer,
+        reason: raw.reason,
+        evidence_refs,
+        mapping_hash: raw.mapping_hash,
+        eligibility: if blocking_reasons.is_empty() {
+            "eligible".into()
+        } else {
+            "blocked".into()
+        },
         blocking_reasons,
     }
 }
 
 fn mapping_hash(draft: &NipEntityInstrumentDraft, symbol: &str) -> String {
-    let canonical = format!("{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}",
-        draft.mapping_lineage_id, draft.revision, draft.entity_id, draft.tradeac_instrument_id, symbol,
-        draft.venue, draft.market, draft.asset_class, draft.instrument_type, draft.review_status,
-        draft.valid_from.map(|value| value.to_rfc3339()).unwrap_or_default(), draft.valid_to.map(|value| value.to_rfc3339()).unwrap_or_default(),
-        draft.supersedes_mapping_id.as_deref().unwrap_or_default(), draft.reviewer, draft.reason, draft.evidence_refs.join("\0"));
+    let canonical = format!(
+        "{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}",
+        draft.mapping_lineage_id,
+        draft.revision,
+        draft.entity_id,
+        draft.tradeac_instrument_id,
+        symbol,
+        draft.venue,
+        draft.market,
+        draft.asset_class,
+        draft.instrument_type,
+        draft.review_status,
+        draft
+            .valid_from
+            .map(|value| value.to_rfc3339())
+            .unwrap_or_default(),
+        draft
+            .valid_to
+            .map(|value| value.to_rfc3339())
+            .unwrap_or_default(),
+        draft.supersedes_mapping_id.as_deref().unwrap_or_default(),
+        draft.reviewer,
+        draft.reason,
+        draft.evidence_refs.join("\0")
+    );
     format!("sha256:{}", hex_digest(canonical.as_bytes()))
 }
 
@@ -10205,7 +10740,7 @@ mod tests {
     fn podcast_transcription_jobs_have_canonical_lifecycle_and_safe_deletion() {
         let temp = tempdir().unwrap();
         let mut store = Store::open(temp.path().join("transcription.duckdb")).unwrap();
-        assert_eq!(store.schema_version(), 32);
+        assert_eq!(store.schema_version(), LATEST_SCHEMA_VERSION);
         assert!(store.has_table("nip_podcast_transcription_jobs").unwrap());
         assert!(store
             .has_table("nip_podcast_transcription_job_events")
@@ -10333,7 +10868,10 @@ mod tests {
             )
             .unwrap();
 
-        assert_eq!(apply_migrations(&mut connection).unwrap(), 32);
+        assert_eq!(
+            apply_migrations(&mut connection).unwrap(),
+            LATEST_SCHEMA_VERSION
+        );
         let worker: (String, String, String) = connection
             .query_row(
                 "SELECT display_name, worker_config_json, revision_hash
@@ -10701,7 +11239,10 @@ mod tests {
         drop(store);
         let reopened = Store::open(&path).unwrap();
         assert!(reopened.sources(false).unwrap().is_empty());
-        assert_eq!(reopened.sources(true).unwrap()[0].state, SourceState::Removed);
+        assert_eq!(
+            reopened.sources(true).unwrap()[0].state,
+            SourceState::Removed
+        );
         let persisted_profile = reopened.fina_site_profile("archive-site").unwrap().unwrap();
         assert_eq!(persisted_profile.archived_at, archived.archived_at);
     }
@@ -13724,7 +14265,7 @@ mod tests {
                 worker_item_id: "episode-01".into(),
                 source_url: "https://fixture.test/episodes/one".into(),
                 title: "Fixture episode".into(),
-                content_kind: AcquisitionContentKind::Article,
+                content_kind: AcquisitionContentKind::Transcript,
                 content_text: content.into(),
                 content_hash: normalized_text_sha256(content),
                 published_at: Some(started_at),
@@ -14419,6 +14960,178 @@ mod tests {
     }
 
     #[test]
+    fn llm_entity_candidates_persist_with_exact_evidence_and_review_provenance() {
+        let (_temp, mut store, now) = acquisition_fixture_store();
+        let text = "Episode notes.\n\nNVIDIA rises as demand grows.";
+        let batch = acquisition_fixture_batch(now, text);
+        ingest_fixture(&mut store, &batch, now).unwrap();
+        let item = &batch.items[0];
+        let event_identity = format!(
+            "{}\0{}\0{}",
+            item.source_id.as_str(),
+            item.worker_source_key,
+            item.worker_item_id
+        );
+        let event_id = format!("event-{}", &hex_digest(event_identity.as_bytes())[..32]);
+        let start = text.find("NVIDIA rises as demand grows.").unwrap() as u32;
+        let quote = "NVIDIA rises as demand grows.";
+        let draft = NipLlmExtractionDraft {
+            event_id,
+            extraction_run_id: "nip-extract-fixture-1".into(),
+            provider_kind: "remote".into(),
+            provider_id: Some("provider-a".into()),
+            model: "fixture-model".into(),
+            reasoning_effort: Some("low".into()),
+            prompt_version: "combined-v2".into(),
+            claims: Vec::new(),
+            entities: vec![NipLlmEntityCandidateDraft {
+                surface_form: "NVIDIA".into(),
+                canonical_name_hint: Some("NVIDIA Corporation".into()),
+                entity_type: "company".into(),
+                ticker_hint: Some("NVDA".into()),
+                confidence_millis: 920,
+                quote: quote.into(),
+                quote_start_offset: start,
+                quote_end_offset: start + quote.chars().count() as u32,
+                start_offset: start,
+                end_offset: start + 6,
+            }],
+            extracted_at: now,
+        };
+
+        store.store_llm_extraction(&draft).unwrap();
+        store.store_llm_extraction(&draft).unwrap();
+        let mentions = store.list_nip_entity_mentions(20, true).unwrap();
+        assert_eq!(mentions.len(), 1);
+        assert_eq!(mentions[0].surface_form, "NVIDIA");
+        assert_eq!(mentions[0].resolution_status, "unresolved");
+        assert_eq!(mentions[0].evidence[0].quote, quote);
+        assert_eq!(mentions[0].evidence[0].start_offset, start);
+        let provenance = mentions[0].model_provenance.as_ref().unwrap();
+        assert_eq!(provenance.model, "fixture-model");
+        assert_eq!(provenance.provider_id.as_deref(), Some("provider-a"));
+        assert_eq!(provenance.confidence_millis, 920);
+        assert_eq!(table_count(&store, "nip_derivation_runs"), 1);
+        assert_eq!(table_count(&store, "nip_entity_mentions"), 1);
+    }
+
+    #[test]
+    fn combined_llm_claim_review_and_snapshot_chain_is_complete() {
+        let (_temp, mut store, now) = acquisition_fixture_store();
+        let text = "Episode notes.\n\nNVIDIA rises as demand grows.";
+        let batch = acquisition_fixture_batch(now, text);
+        ingest_fixture(&mut store, &batch, now).unwrap();
+        let item = &batch.items[0];
+        let event_identity = format!(
+            "{}\0{}\0{}",
+            item.source_id.as_str(),
+            item.worker_source_key,
+            item.worker_item_id
+        );
+        let event_id = format!("event-{}", &hex_digest(event_identity.as_bytes())[..32]);
+        let start = text.find("NVIDIA rises as demand grows.").unwrap() as u32;
+        let quote = "NVIDIA rises as demand grows.";
+        let claim_id = "claim-llm-snapshot";
+        let draft = NipLlmExtractionDraft {
+            event_id: event_id.clone(),
+            extraction_run_id: "nip-extract-snapshot-1".into(),
+            provider_kind: "remote".into(),
+            provider_id: Some("provider-a".into()),
+            model: "fixture-model".into(),
+            reasoning_effort: Some("low".into()),
+            prompt_version: "combined-v2".into(),
+            claims: vec![ClaimRecord {
+                claim_id: claim_id.into(),
+                claim_text: "NVIDIA demand is rising.".into(),
+                speaker_or_author: Some("fixture-author".into()),
+                confidence_millis: 920,
+                extraction_run_id: "nip-extract-snapshot-1".into(),
+                provider: "riga_bridge".into(),
+                model: "fixture-model".into(),
+                prompt_version: "combined-v2".into(),
+                provider_kind: Some("remote".into()),
+                provider_profile_id: Some("provider-a".into()),
+                reasoning_effort: Some("low".into()),
+                extracted_at: now,
+                extraction_tier: Some(ExtractionTier::Tier2Llm),
+                review_status: None,
+                evidence: vec![ClaimEvidence {
+                    event_id: nip_domain::EventId::new(event_id).unwrap(),
+                    quote: Some(quote.into()),
+                    start_offset: Some(start),
+                    end_offset: Some(start + quote.chars().count() as u32),
+                }],
+            }],
+            entities: vec![NipLlmEntityCandidateDraft {
+                surface_form: "NVIDIA".into(),
+                canonical_name_hint: Some("NVIDIA Corporation".into()),
+                entity_type: "company".into(),
+                ticker_hint: Some("NVDA".into()),
+                confidence_millis: 920,
+                quote: quote.into(),
+                quote_start_offset: start,
+                quote_end_offset: start + quote.chars().count() as u32,
+                start_offset: start,
+                end_offset: start + 6,
+            }],
+            extracted_at: now,
+        };
+        store.store_llm_extraction(&draft).unwrap();
+        assert_eq!(table_count(&store, "nip_claim_annotations"), 1);
+        let mention = store
+            .list_nip_entity_mentions(20, true)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let links = store
+            .list_nip_claim_entity_links(Some(claim_id), None, 20, 0)
+            .unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].mention_id, mention.mention_id);
+        assert_eq!(links[0].role, "other");
+        let entity = store
+            .review_entity_mention(
+                &mention.mention_id,
+                None,
+                Some("company"),
+                Some("NVIDIA Corporation"),
+                "resolve",
+                "fixture-resolver",
+                "verified from retained quote",
+            )
+            .unwrap()
+            .unwrap();
+        store
+            .review_nip_claim(claim_id, "accepted", "fixture-reviewer", Some("verified"))
+            .unwrap();
+        let snapshot = store
+            .compute_nip_feature_snapshot(
+                &entity.entity_id,
+                now - chrono::Duration::days(1),
+                now + chrono::Duration::days(1),
+                Utc::now(),
+            )
+            .unwrap();
+        assert_eq!(snapshot.claim_count, 1);
+        let provenance: (String, String, String) = store
+            .connection
+            .query_row(
+                "SELECT extraction_tier, model, prompt_version FROM nip_claims WHERE claim_id = ?",
+                duckdb::params![claim_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            provenance,
+            (
+                "tier2_llm".into(),
+                "fixture-model".into(),
+                "combined-v2".into()
+            )
+        );
+    }
+
+    #[test]
     fn derivation_only_replay_fingerprints_manifest_and_producer_metadata() {
         let (_temp, mut store, now) = acquisition_fixture_store();
         let base = acquisition_fixture_batch(now, "Episode notes.\n\nA fixture summary.");
@@ -14742,19 +15455,89 @@ mod tests {
         let known_one = Utc::now() - chrono::Duration::hours(2);
         let known_two = Utc::now() - chrono::Duration::hours(1);
         store.connection.execute("INSERT INTO nip_entities (entity_id, entity_kind, display_name, created_by, created_at) VALUES ('nip-entity-acme', 'company', 'Acme', 'test', ?)", params![known_one]).unwrap();
-        let master = NipSymbolMasterBoundary { symbol: "ACME".into(), market: "US".into(), exchange: "NASDAQ".into(), asset_class: "equity".into(), instrument_type: "common_stock".into(), tradable: true, status: "active".into() };
-        let draft = NipEntityInstrumentDraft { mapping_lineage_id: "lineage-acme".into(), revision: 1, entity_id: "nip-entity-acme".into(), tradeac_instrument_id: "tac-us-acme".into(), symbol: "ACME".into(), venue: "NASDAQ".into(), market: "US".into(), asset_class: "equity".into(), instrument_type: "common_stock".into(), review_status: "accepted".into(), valid_from: Some(known_one), valid_to: None, supersedes_mapping_id: None, reviewer: "reviewer".into(), reason: "issuer and listing evidence reviewed".into(), evidence_refs: vec!["event-1#mention-1".into()] };
-        let first = store.record_nip_entity_instrument_decision_at(&draft, &master, known_one).unwrap();
+        let master = NipSymbolMasterBoundary {
+            symbol: "ACME".into(),
+            market: "US".into(),
+            exchange: "NASDAQ".into(),
+            asset_class: "equity".into(),
+            instrument_type: "common_stock".into(),
+            tradable: true,
+            status: "active".into(),
+        };
+        let draft = NipEntityInstrumentDraft {
+            mapping_lineage_id: "lineage-acme".into(),
+            revision: 1,
+            entity_id: "nip-entity-acme".into(),
+            tradeac_instrument_id: "tac-us-acme".into(),
+            symbol: "ACME".into(),
+            venue: "NASDAQ".into(),
+            market: "US".into(),
+            asset_class: "equity".into(),
+            instrument_type: "common_stock".into(),
+            review_status: "accepted".into(),
+            valid_from: Some(known_one),
+            valid_to: None,
+            supersedes_mapping_id: None,
+            reviewer: "reviewer".into(),
+            reason: "issuer and listing evidence reviewed".into(),
+            evidence_refs: vec!["event-1#mention-1".into()],
+        };
+        let first = store
+            .record_nip_entity_instrument_decision_at(&draft, &master, known_one)
+            .unwrap();
         assert_eq!(first.eligibility, "eligible");
-        let revision = NipEntityInstrumentDraft { revision: 2, supersedes_mapping_id: Some(first.mapping_id.clone()), reason: "confirmed after exchange review".into(), ..draft.clone() };
-        let second = store.record_nip_entity_instrument_decision_at(&revision, &master, known_two).unwrap();
+        let revision = NipEntityInstrumentDraft {
+            revision: 2,
+            supersedes_mapping_id: Some(first.mapping_id.clone()),
+            reason: "confirmed after exchange review".into(),
+            ..draft.clone()
+        };
+        let second = store
+            .record_nip_entity_instrument_decision_at(&revision, &master, known_two)
+            .unwrap();
         assert_eq!(second.revision, 2);
-        assert_eq!(store.list_nip_entity_instruments(Some("nip-entity-acme"), Some(known_one + chrono::Duration::minutes(1)), false, 20, 0).unwrap().len(), 1);
-        assert_eq!(store.list_nip_entity_instruments(Some("nip-entity-acme"), Some(known_two + chrono::Duration::minutes(1)), true, 20, 0).unwrap().len(), 2);
-        let invalid = NipEntityInstrumentDraft { reason: "".into(), ..revision };
-        assert!(matches!(store.record_nip_entity_instrument_decision_at(&invalid, &master, known_two), Err(StoreError::InvalidNipEntityInstrumentMapping)));
-        let mismatched = NipSymbolMasterBoundary { symbol: "OTHER".into(), ..master };
-        assert!(matches!(store.record_nip_entity_instrument_decision_at(&draft, &mismatched, known_one), Err(StoreError::InvalidNipEntityInstrumentMapping)));
+        assert_eq!(
+            store
+                .list_nip_entity_instruments(
+                    Some("nip-entity-acme"),
+                    Some(known_one + chrono::Duration::minutes(1)),
+                    false,
+                    20,
+                    0
+                )
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            store
+                .list_nip_entity_instruments(
+                    Some("nip-entity-acme"),
+                    Some(known_two + chrono::Duration::minutes(1)),
+                    true,
+                    20,
+                    0
+                )
+                .unwrap()
+                .len(),
+            2
+        );
+        let invalid = NipEntityInstrumentDraft {
+            reason: "".into(),
+            ..revision
+        };
+        assert!(matches!(
+            store.record_nip_entity_instrument_decision_at(&invalid, &master, known_two),
+            Err(StoreError::InvalidNipEntityInstrumentMapping)
+        ));
+        let mismatched = NipSymbolMasterBoundary {
+            symbol: "OTHER".into(),
+            ..master
+        };
+        assert!(matches!(
+            store.record_nip_entity_instrument_decision_at(&draft, &mismatched, known_one),
+            Err(StoreError::InvalidNipEntityInstrumentMapping)
+        ));
     }
 
     #[test]
@@ -14769,10 +15552,50 @@ mod tests {
                 params![known_at],
             )
             .unwrap();
-        let master = NipSymbolMasterBoundary { symbol: "EXPT".into(), market: "US".into(), exchange: "NYSE".into(), asset_class: "equity".into(), instrument_type: "common_stock".into(), tradable: true, status: "active".into() };
-        let draft = NipEntityInstrumentDraft { mapping_lineage_id: "lineage-export".into(), revision: 1, entity_id: "nip-entity-export".into(), tradeac_instrument_id: "tac-us-expt".into(), symbol: "EXPT".into(), venue: "NYSE".into(), market: "US".into(), asset_class: "equity".into(), instrument_type: "common_stock".into(), review_status: "accepted".into(), valid_from: None, valid_to: None, supersedes_mapping_id: None, reviewer: "reviewer".into(), reason: "verified".into(), evidence_refs: vec!["event:export".into()] };
-        store.record_nip_entity_instrument_decision_at(&draft, &master, known_at).unwrap();
-        let request = NipEquityExportPlanRequest { symbols: vec!["EXPT".into(), "MISSING".into()], start: NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(), end: NaiveDate::from_ymd_opt(2026, 12, 4).unwrap(), trading_days: vec![NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(), NaiveDate::from_ymd_opt(2026, 12, 2).unwrap(), NaiveDate::from_ymd_opt(2026, 12, 3).unwrap(), NaiveDate::from_ymd_opt(2026, 12, 4).unwrap()], market: "US".into(), as_of: "2026-12-03T15:00:00Z".parse().unwrap(), reconstruction: false };
+        let master = NipSymbolMasterBoundary {
+            symbol: "EXPT".into(),
+            market: "US".into(),
+            exchange: "NYSE".into(),
+            asset_class: "equity".into(),
+            instrument_type: "common_stock".into(),
+            tradable: true,
+            status: "active".into(),
+        };
+        let draft = NipEntityInstrumentDraft {
+            mapping_lineage_id: "lineage-export".into(),
+            revision: 1,
+            entity_id: "nip-entity-export".into(),
+            tradeac_instrument_id: "tac-us-expt".into(),
+            symbol: "EXPT".into(),
+            venue: "NYSE".into(),
+            market: "US".into(),
+            asset_class: "equity".into(),
+            instrument_type: "common_stock".into(),
+            review_status: "accepted".into(),
+            valid_from: None,
+            valid_to: None,
+            supersedes_mapping_id: None,
+            reviewer: "reviewer".into(),
+            reason: "verified".into(),
+            evidence_refs: vec!["event:export".into()],
+        };
+        store
+            .record_nip_entity_instrument_decision_at(&draft, &master, known_at)
+            .unwrap();
+        let request = NipEquityExportPlanRequest {
+            symbols: vec!["EXPT".into(), "MISSING".into()],
+            start: NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+            end: NaiveDate::from_ymd_opt(2026, 12, 4).unwrap(),
+            trading_days: vec![
+                NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 12, 2).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 12, 3).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 12, 4).unwrap(),
+            ],
+            market: "US".into(),
+            as_of: "2026-12-03T15:00:00Z".parse().unwrap(),
+            reconstruction: false,
+        };
         let plan = store.plan_nip_equity_feature_export(&request).unwrap();
         assert_eq!(plan.schema, "nip-v1");
         assert_eq!(plan.planned_rows, 4);
@@ -14803,6 +15626,9 @@ mod tests {
         assert_eq!(repeated.manifest_path, exported.manifest_path);
         let mut invalid = request;
         invalid.trading_days[1] = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
-        assert!(matches!(store.plan_nip_equity_feature_export(&invalid), Err(StoreError::InvalidNipEquityExport)));
+        assert!(matches!(
+            store.plan_nip_equity_feature_export(&invalid),
+            Err(StoreError::InvalidNipEquityExport)
+        ));
     }
 }

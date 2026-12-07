@@ -6,9 +6,9 @@
 //! `@rigai/assistant-ui`, driven by the `riga-server` IPC service in
 //! `riga_agent`.
 
+pub mod comfy_tts;
 pub mod mcp;
 pub mod mcp_commands;
-pub mod comfy_tts;
 pub mod nip_bridge;
 pub mod nip_http;
 pub mod riga_agent;

@@ -114,7 +114,9 @@ fn comfy_endpoint(app: &AppHandle) -> Result<String, String> {
 
 fn validate_loopback_endpoint(value: &str) -> Result<(), String> {
     let parsed = Url::parse(value).map_err(|_| "NIP_COMFYUI_URL is invalid".to_owned())?;
-    let host = parsed.host().ok_or_else(|| "NIP_COMFYUI_URL has no host".to_owned())?;
+    let host = parsed
+        .host()
+        .ok_or_else(|| "NIP_COMFYUI_URL has no host".to_owned())?;
     let loopback = match host {
         url::Host::Ipv4(address) => address.is_loopback(),
         url::Host::Ipv6(address) => address.is_loopback(),
@@ -128,7 +130,10 @@ fn validate_loopback_endpoint(value: &str) -> Result<(), String> {
         || parsed.fragment().is_some()
         || !parsed.path().trim_matches('/').is_empty()
     {
-        return Err("NIP_COMFYUI_URL must be an HTTP(S) loopback origin without credentials or a path".to_owned());
+        return Err(
+            "NIP_COMFYUI_URL must be an HTTP(S) loopback origin without credentials or a path"
+                .to_owned(),
+        );
     }
     Ok(())
 }
@@ -146,7 +151,10 @@ fn request_json(agent: &ureq::Agent, endpoint: &str) -> Result<Value, String> {
         .call()
         .map_err(|_| "Could not reach the configured local ComfyUI server".to_owned())?;
     if response.status().as_u16() != 200 {
-        return Err(format!("ComfyUI readiness endpoint returned HTTP {}", response.status()));
+        return Err(format!(
+            "ComfyUI readiness endpoint returned HTTP {}",
+            response.status()
+        ));
     }
     response
         .into_body()
@@ -214,12 +222,17 @@ pub async fn nip_comfy_tts_status(app: AppHandle) -> Result<ComfyTtsStatus, Stri
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = std::fs::File::open(path).map_err(|_| "Generated audio could not be read".to_owned())?;
+    let mut file =
+        std::fs::File::open(path).map_err(|_| "Generated audio could not be read".to_owned())?;
     let mut digest = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
-        let count = file.read(&mut buffer).map_err(|_| "Generated audio could not be read".to_owned())?;
-        if count == 0 { break; }
+        let count = file
+            .read(&mut buffer)
+            .map_err(|_| "Generated audio could not be read".to_owned())?;
+        if count == 0 {
+            break;
+        }
         digest.update(&buffer[..count]);
     }
     Ok(format!("{:x}", digest.finalize()))
@@ -228,7 +241,18 @@ fn sha256_file(path: &Path) -> Result<String, String> {
 fn probe_audio(app: &AppHandle, path: &Path) -> Result<(u64, u64, u32, u16), String> {
     let ffprobe = env_setting(app, "NIP_FFPROBE_BIN").unwrap_or_else(|| "ffprobe".into());
     let result = Command::new(ffprobe)
-        .args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_rate,channels,duration,duration_ts,time_base", "-show_entries", "format=duration", "-of", "json"])
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=sample_rate,channels,duration,duration_ts,time_base",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "json",
+        ])
         .arg(path)
         .stdin(Stdio::null())
         .output()
@@ -238,11 +262,31 @@ fn probe_audio(app: &AppHandle, path: &Path) -> Result<(u64, u64, u32, u16), Str
     }
     let value: Value = serde_json::from_slice(&result.stdout)
         .map_err(|_| "ffprobe returned invalid audio metadata".to_owned())?;
-    let stream = value.pointer("/streams/0").ok_or_else(|| "Generated narration has no audio stream".to_owned())?;
-    let sample_rate = stream.get("sample_rate").and_then(Value::as_str).and_then(|v| v.parse::<u32>().ok()).filter(|v| *v > 0).ok_or_else(|| "Generated narration has no valid sample rate".to_owned())?;
-    let channels = stream.get("channels").and_then(Value::as_u64).and_then(|v| u16::try_from(v).ok()).filter(|v| *v > 0).ok_or_else(|| "Generated narration has no valid channel count".to_owned())?;
-    let duration = stream.get("duration").and_then(Value::as_str).and_then(|v| v.parse::<f64>().ok())
-        .or_else(|| value.pointer("/format/duration").and_then(Value::as_str).and_then(|v| v.parse::<f64>().ok()))
+    let stream = value
+        .pointer("/streams/0")
+        .ok_or_else(|| "Generated narration has no audio stream".to_owned())?;
+    let sample_rate = stream
+        .get("sample_rate")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|v| *v > 0)
+        .ok_or_else(|| "Generated narration has no valid sample rate".to_owned())?;
+    let channels = stream
+        .get("channels")
+        .and_then(Value::as_u64)
+        .and_then(|v| u16::try_from(v).ok())
+        .filter(|v| *v > 0)
+        .ok_or_else(|| "Generated narration has no valid channel count".to_owned())?;
+    let duration = stream
+        .get("duration")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse::<f64>().ok())
+        .or_else(|| {
+            value
+                .pointer("/format/duration")
+                .and_then(Value::as_str)
+                .and_then(|v| v.parse::<f64>().ok())
+        })
         .filter(|v| v.is_finite() && *v > 0.0)
         .ok_or_else(|| "Generated narration has no valid duration".to_owned())?;
     let duration_ms = (duration * 1_000.0).round() as u64;
@@ -254,13 +298,22 @@ fn probe_audio(app: &AppHandle, path: &Path) -> Result<(u64, u64, u32, u16), Str
 }
 
 fn safe_relative_file(root: &Path, path: &Path) -> Result<String, String> {
-    let canonical_root = root.canonicalize().map_err(|_| "NIP media directory is not available".to_owned())?;
-    let canonical_file = path.canonicalize().map_err(|_| "ComfyUI did not produce the requested audio file".to_owned())?;
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|_| "NIP media directory is not available".to_owned())?;
+    let canonical_file = path
+        .canonicalize()
+        .map_err(|_| "ComfyUI did not produce the requested audio file".to_owned())?;
     if !canonical_file.is_file() || !canonical_file.starts_with(&canonical_root) {
         return Err("Generated audio is not a file inside the managed media directory".into());
     }
-    let relative = canonical_file.strip_prefix(&canonical_root).map_err(|_| "Generated audio escaped the managed media directory".to_owned())?;
-    if relative.components().any(|part| !matches!(part, Component::Normal(_))) {
+    let relative = canonical_file
+        .strip_prefix(&canonical_root)
+        .map_err(|_| "Generated audio escaped the managed media directory".to_owned())?;
+    if relative
+        .components()
+        .any(|part| !matches!(part, Component::Normal(_)))
+    {
         return Err("Generated audio path is not a safe managed relative path".into());
     }
     Ok(relative.to_string_lossy().replace('\\', "/"))
@@ -268,7 +321,10 @@ fn safe_relative_file(root: &Path, path: &Path) -> Result<String, String> {
 
 fn generate_tts(app: &AppHandle, text: String) -> Result<ComfyTtsArtifact, String> {
     let text = text.trim().to_owned();
-    if text.is_empty() || text.chars().count() > MAX_SCRIPT_CHARS || text.chars().any(char::is_control) {
+    if text.is_empty()
+        || text.chars().count() > MAX_SCRIPT_CHARS
+        || text.chars().any(char::is_control)
+    {
         return Err(format!("Narration text must be non-empty, at most {MAX_SCRIPT_CHARS} characters, and contain no control characters"));
     }
     let status = status_for(app);
@@ -280,11 +336,22 @@ fn generate_tts(app: &AppHandle, text: String) -> Result<ComfyTtsArtifact, Strin
     let workspace = workspace_dir();
     let python = env_setting(app, "NIP_PYTHON_BIN").unwrap_or_else(|| "python3".into());
     let root = managed_media_root(app)?;
-    std::fs::create_dir_all(&root).map_err(|_| "Could not create the managed media directory".to_owned())?;
-    let canonical_root = root.canonicalize().map_err(|_| "NIP media directory is not available".to_owned())?;
-    let run_dir = canonical_root.join("audio").join("qwen3_tts").join(uuid::Uuid::new_v4().to_string());
-    std::fs::create_dir_all(&run_dir).map_err(|_| "Could not create a managed narration directory".to_owned())?;
-    if !run_dir.canonicalize().map_err(|_| "Could not validate the narration directory".to_owned())?.starts_with(&canonical_root) {
+    std::fs::create_dir_all(&root)
+        .map_err(|_| "Could not create the managed media directory".to_owned())?;
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|_| "NIP media directory is not available".to_owned())?;
+    let run_dir = canonical_root
+        .join("audio")
+        .join("qwen3_tts")
+        .join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&run_dir)
+        .map_err(|_| "Could not create a managed narration directory".to_owned())?;
+    if !run_dir
+        .canonicalize()
+        .map_err(|_| "Could not validate the narration directory".to_owned())?
+        .starts_with(&canonical_root)
+    {
         return Err("Narration output directory escaped the managed media directory".into());
     }
     let output_path = run_dir.join("speech.flac");
@@ -293,19 +360,42 @@ fn generate_tts(app: &AppHandle, text: String) -> Result<ComfyTtsArtifact, Strin
         .arg(script)
         .arg("tts")
         .arg(&text)
-        .args(["--speaker", SPEAKER_ID, "--language", LANGUAGE, "--precision", PRECISION, "--output"])
+        .args([
+            "--speaker",
+            SPEAKER_ID,
+            "--language",
+            LANGUAGE,
+            "--precision",
+            PRECISION,
+            "--output",
+        ])
         .arg(&output_path)
-        .args(["--server", &endpoint, "--timeout", &TTS_TIMEOUT_SECONDS.to_string()])
+        .args([
+            "--server",
+            &endpoint,
+            "--timeout",
+            &TTS_TIMEOUT_SECONDS.to_string(),
+        ])
         .stdin(Stdio::null())
         .output()
-        .map_err(|_| "Could not start the configured Python interpreter for Comfy TTS".to_owned())?;
+        .map_err(|_| {
+            "Could not start the configured Python interpreter for Comfy TTS".to_owned()
+        })?;
     if !result.status.success() {
         let detail = String::from_utf8_lossy(&result.stderr);
-        let summary = detail.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("ComfyUI TTS failed");
-        return Err(format!("ComfyUI Qwen3-TTS failed: {}", summary.chars().take(240).collect::<String>()));
+        let summary = detail
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("ComfyUI TTS failed");
+        return Err(format!(
+            "ComfyUI Qwen3-TTS failed: {}",
+            summary.chars().take(240).collect::<String>()
+        ));
     }
     let relative_path = safe_relative_file(&canonical_root, &output_path)?;
-    let metadata = std::fs::metadata(&output_path).map_err(|_| "Generated audio could not be inspected".to_owned())?;
+    let metadata = std::fs::metadata(&output_path)
+        .map_err(|_| "Generated audio could not be inspected".to_owned())?;
     if metadata.len() == 0 || metadata.len() > MAX_AUDIO_BYTES {
         return Err("Generated audio is empty or exceeds the managed asset size limit".into());
     }
@@ -331,7 +421,10 @@ fn generate_tts(app: &AppHandle, text: String) -> Result<ComfyTtsArtifact, Strin
 }
 
 #[tauri::command]
-pub async fn nip_comfy_tts_generate(app: AppHandle, text: String) -> Result<ComfyTtsArtifact, String> {
+pub async fn nip_comfy_tts_generate(
+    app: AppHandle,
+    text: String,
+) -> Result<ComfyTtsArtifact, String> {
     tauri::async_runtime::spawn_blocking(move || generate_tts(&app, text))
         .await
         .map_err(|error| format!("ComfyUI TTS worker failed: {error}"))?
@@ -343,7 +436,11 @@ mod tests {
 
     #[test]
     fn comfy_endpoint_requires_loopback_origin() {
-        for value in ["http://127.0.0.1:8188", "https://[::1]:8188", "http://localhost:8188/"] {
+        for value in [
+            "http://127.0.0.1:8188",
+            "https://[::1]:8188",
+            "http://localhost:8188/",
+        ] {
             assert!(validate_loopback_endpoint(value).is_ok(), "{value}");
         }
         for value in [
@@ -373,7 +470,11 @@ mod tests {
     fn ffprobe_metadata_requires_real_audio_facts() {
         let parsed: Value = serde_json::from_str(r#"{"streams":[{"sample_rate":"24000","channels":1,"duration":"1.25"}],"format":{"duration":"1.25"}}"#).unwrap();
         let stream = parsed.pointer("/streams/0").unwrap();
-        let rate = stream["sample_rate"].as_str().unwrap().parse::<u32>().unwrap();
+        let rate = stream["sample_rate"]
+            .as_str()
+            .unwrap()
+            .parse::<u32>()
+            .unwrap();
         let duration = stream["duration"].as_str().unwrap().parse::<f64>().unwrap();
         assert_eq!((duration * 1000.0).round() as u64, 1250);
         assert_eq!((duration * f64::from(rate)).round() as u64, 30_000);

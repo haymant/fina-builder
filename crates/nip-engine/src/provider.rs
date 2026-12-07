@@ -17,7 +17,7 @@ use crate::{ClaimExtractionProvider, NipError};
 /// Consent scope for sending transcript text to a configured remote provider.
 pub const REMOTE_EXTRACTION_SCOPE: &str = "remote_transcript_extraction";
 /// Versioned claim-extraction prompt/schema sent across the host bridge.
-pub const BRIDGE_PROMPT_VERSION: &str = "nip-claims-riga-bridge-v1";
+pub const BRIDGE_PROMPT_VERSION: &str = "nip-claims-equity-entities-riga-bridge-v2";
 // Sits above the host bridge's ten-minute run cap: a full episode transcript
 // is tens of thousands of characters, and a smaller budget cancelled the run
 // while the model was still reading it.
@@ -124,9 +124,54 @@ struct ExtractionResponse {
     #[serde(default)]
     prompt_version: Option<String>,
     claims: Vec<ExtractedClaim>,
+    #[serde(default)]
+    entities: Vec<ExtractedEntity>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
+struct ExtractedEntity {
+    surface_form: String,
+    #[serde(default)]
+    canonical_name_hint: Option<String>,
+    entity_type: String,
+    #[serde(default)]
+    ticker_hint: Option<String>,
+    #[serde(default)]
+    confidence_millis: Option<u16>,
+    quote: String,
+    quote_start_offset: u32,
+    quote_end_offset: u32,
+    mention_start_offset: u32,
+    mention_end_offset: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExtractedEntityCandidate {
+    pub surface_form: String,
+    pub canonical_name_hint: Option<String>,
+    pub entity_type: String,
+    pub ticker_hint: Option<String>,
+    pub confidence_millis: u16,
+    pub quote: String,
+    pub quote_start_offset: u32,
+    pub quote_end_offset: u32,
+    pub start_offset: u32,
+    pub end_offset: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct CombinedExtraction {
+    pub extraction_run_id: String,
+    pub provider_kind: String,
+    pub provider_id: Option<String>,
+    pub model: String,
+    pub reasoning_effort: Option<String>,
+    pub prompt_version: String,
+    pub claims: Vec<ClaimRecord>,
+    pub entities: Vec<ExtractedEntityCandidate>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 struct ExtractedClaim {
     text: String,
     #[serde(default)]
@@ -243,15 +288,16 @@ impl RigaBridgeClaimProvider {
         self.to_claims(event, status, extraction)
     }
 
-    fn to_claims(
+    fn to_combined(
         &self,
         event: &EventRecord,
         status: &RigaBridgeProviderStatus,
         extraction: ExtractionResponse,
-    ) -> Result<Vec<ClaimRecord>, NipError> {
+    ) -> Result<CombinedExtraction, NipError> {
         if extraction.extraction_run_id.trim().is_empty()
-            || extraction.claims.is_empty()
+            || (extraction.claims.is_empty() && extraction.entities.is_empty())
             || extraction.claims.len() > MAX_CLAIMS
+            || extraction.entities.len() > 100
             || extraction.model != status.model.as_deref().unwrap_or_default()
             || Some(extraction.provider_kind.as_str()) != status.provider_kind.as_deref()
             || extraction.provider_id != status.provider_id
@@ -267,8 +313,9 @@ impl RigaBridgeClaimProvider {
             .clone()
             .or_else(|| status.reasoning_effort.clone());
         let transcript = event.content_text.as_deref().unwrap_or("");
-        extraction
+        let claims = extraction
             .claims
+            .clone()
             .into_iter()
             .enumerate()
             .map(|(index, claim)| {
@@ -323,7 +370,117 @@ impl RigaBridgeClaimProvider {
                     }],
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>, NipError>>()?;
+        let mut entities = Vec::new();
+        for candidate in extraction.entities {
+            let surface = candidate.surface_form.trim().to_owned();
+            let kind = candidate.entity_type.trim().to_owned();
+            if surface.is_empty()
+                || surface.chars().count() > 300
+                || !matches!(kind.as_str(), "company" | "security")
+                || candidate.confidence_millis.unwrap_or(500) > 1_000
+            {
+                return Err(NipError::ExtractionFailed);
+            }
+            let (quote_start, quote_end, exact_quote) = resolve_claim_span(
+                transcript,
+                &candidate.quote,
+                Some(candidate.quote_start_offset),
+                Some(candidate.quote_end_offset),
+            )
+            .ok_or(NipError::ExtractionFailed)?;
+            let chars: Vec<char> = transcript.chars().collect();
+            let start = usize::try_from(candidate.mention_start_offset)
+                .map_err(|_| NipError::ExtractionFailed)?;
+            let end = usize::try_from(candidate.mention_end_offset)
+                .map_err(|_| NipError::ExtractionFailed)?;
+            let mention: Vec<char> = surface.chars().collect();
+            if start >= end
+                || end > chars.len()
+                || chars[start..end] != mention
+                || start < quote_start as usize
+                || end > quote_end as usize
+            {
+                return Err(NipError::ExtractionFailed);
+            }
+            entities.push(ExtractedEntityCandidate {
+                surface_form: surface,
+                canonical_name_hint: candidate
+                    .canonical_name_hint
+                    .map(|v| v.trim().to_owned())
+                    .filter(|v| !v.is_empty()),
+                entity_type: kind,
+                ticker_hint: candidate
+                    .ticker_hint
+                    .map(|v| v.trim().to_ascii_uppercase())
+                    .filter(|v| !v.is_empty()),
+                confidence_millis: candidate.confidence_millis.unwrap_or(500),
+                quote: exact_quote,
+                quote_start_offset: quote_start,
+                quote_end_offset: quote_end,
+                start_offset: candidate.mention_start_offset,
+                end_offset: candidate.mention_end_offset,
+            });
+        }
+        Ok(CombinedExtraction {
+            extraction_run_id: extraction.extraction_run_id,
+            provider_kind: extraction.provider_kind,
+            provider_id: extraction.provider_id,
+            model: extraction.model,
+            reasoning_effort,
+            prompt_version: BRIDGE_PROMPT_VERSION.into(),
+            claims,
+            entities,
+        })
+    }
+
+    pub fn extract_combined_with_status(
+        &self,
+        event: &EventRecord,
+        status: &RigaBridgeProviderStatus,
+    ) -> Result<CombinedExtraction, NipError> {
+        if !status.configured {
+            return Err(NipError::ProviderUnavailable);
+        }
+        let text = event.content_text.as_deref().unwrap_or("").trim();
+        if text.is_empty() {
+            return Err(NipError::ExtractionFailed);
+        }
+        let request = ExtractionRequest {
+            event_id: event.event_id.as_str(),
+            content_text: text,
+            prompt_version: BRIDGE_PROMPT_VERSION,
+        };
+        let payload = serde_json::to_string(&request).map_err(|_| NipError::ExtractionFailed)?;
+        let mut response = self
+            .agent
+            .post(&format!("{}/claims/extract", self.endpoint.as_str()))
+            .header("Authorization", &format!("Bearer {}", self.token))
+            .header("Content-Type", "application/json")
+            .send(payload)
+            .map_err(|_| NipError::ProviderUnavailable)?;
+        if response.status().as_u16() != 200 {
+            return Err(NipError::ExtractionRejected(format!(
+                "the provider bridge returned HTTP {}",
+                response.status().as_u16()
+            )));
+        }
+        let body = response
+            .body_mut()
+            .read_to_string()
+            .map_err(|_| NipError::ExtractionFailed)?;
+        let extraction: ExtractionResponse =
+            serde_json::from_str(&body).map_err(|_| NipError::ExtractionFailed)?;
+        self.to_combined(event, status, extraction)
+    }
+
+    fn to_claims(
+        &self,
+        event: &EventRecord,
+        status: &RigaBridgeProviderStatus,
+        extraction: ExtractionResponse,
+    ) -> Result<Vec<ClaimRecord>, NipError> {
+        Ok(self.to_combined(event, status, extraction)?.claims)
     }
 }
 
@@ -540,6 +697,7 @@ mod tests {
                 start_offset: None,
                 end_offset: None,
             }],
+            entities: Vec::new(),
         };
 
         let claims = provider

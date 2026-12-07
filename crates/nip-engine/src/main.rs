@@ -2059,13 +2059,20 @@ impl NipMcp {
         // A long transcript can keep the provider busy for minutes. Holding the
         // service lock here froze health, events and every other projection in
         // the Narrative workspace for the whole run.
-        let claims = match prepared.extract() {
-            Ok(claims) => claims,
+        let draft = match prepared.extract_combined() {
+            Ok(draft) => draft,
             Err(error) => return structured_error("extraction_unavailable", error_chain(&error)),
         };
+        let result = serde_json::json!({
+            "extraction_run_id": draft.extraction_run_id,
+            "model": draft.model,
+            "claims_count": draft.claims.len(),
+            "entity_candidates_count": draft.entities.len(),
+            "entity_candidates_require_review": true,
+        });
         match self.service.lock() {
-            Ok(mut service) => match service.commit_extracted_claims(&claims) {
-                Ok(()) => structured_success(serde_json::to_value(&claims).unwrap()),
+            Ok(mut service) => match service.commit_llm_extraction(&draft) {
+                Ok(()) => structured_success(result),
                 Err(error) => structured_error("storage_unavailable", error_chain(&error)),
             },
             Err(_) => structured_error("internal", "NIP service lock failed"),

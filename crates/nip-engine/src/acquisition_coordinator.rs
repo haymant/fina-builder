@@ -42,8 +42,7 @@ pub fn submit_manual(
         let matches = bindings
             .into_iter()
             .filter(|binding| {
-                binding.source_id.as_deref() == Some(source_id)
-                    && binding.state == "bound"
+                binding.source_id.as_deref() == Some(source_id) && binding.state == "bound"
             })
             .collect::<Vec<_>>();
         match matches.as_slice() {
@@ -91,7 +90,10 @@ pub fn submit_for_profile(
             .find(|binding| binding.worker_site_id == worker_site_id)
             .ok_or_else(|| "worker profile is not in the current NIP inventory".to_owned())?;
         if binding.state != "bound" || binding.source_id.as_deref() != Some(source_id) {
-            return Err("the enabled podcast profile does not uniquely match this source by feed URL".to_owned());
+            return Err(
+                "the enabled podcast profile does not uniquely match this source by feed URL"
+                    .to_owned(),
+            );
         }
         let profile = service
             .config()

@@ -1,6 +1,6 @@
 import { nip } from '../../api/nipTransport'
 import { toSnakeKeys } from '../../api/keyCase'
-import type { NipAcquisitionJob, NipAcquisitionSourceBinding, NipAcquisitionSubmission, NipEntityInstrumentMapping, NipEvent, NipSymbolMasterBoundary } from './types'
+import type { NipAcquisitionJob, NipAcquisitionSourceBinding, NipAcquisitionSubmission, NipCanonicalEntity, NipEntityInstrumentMapping, NipEntityMention, NipEvent, NipFeatureSnapshot, NipSymbolMasterBoundary } from './types'
 import type { NipAgentNarrativeGraphImport, NipAsrStatus, NipBacktestEvidence, NipCapabilities, NipClaim, NipComfyWorkspaceReport, NipEditorialCandidate, NipEditorialReviewAudit, NipEpisodeEventLookup, NipEmbeddingManifest, NipEpisodePage, NipEtfMapping, NipEventSearchPage, NipExtractionStatus, NipHealth, NipMediaArtifact, NipNarrativeCluster, NipNarrativeGraph, NipNarrativeSignalSnapshot, NipPodcastEpisode, NipPodcastSubscription, NipProviderConsent, NipProviderStatus, NipResourceStatus, NipSemanticResult, NipSource, NipSourceKind, NipSourceState, NipThesis, NipTranscript, NipTranscriptionJob } from './types'
 
 function fromTransport<T>(value: unknown): T {
@@ -69,6 +69,13 @@ export const narrativeApi = {
       limit: args.limit ?? 50,
     }).then((value) => fromTransport<NipEventSearchPage>(value)),
   listClaims: () => nip.callTool('list_claims').then((value) => fromTransport<NipClaim[]>(value)),
+  reviewNipClaim: (args: { claimId: string; reviewStatus: 'accepted' | 'rejected' | 'correction_requested'; reviewer: string; reason?: string }) =>
+    nip.callTool('review_nip_claim', {
+      claim_id: args.claimId,
+      review_status: args.reviewStatus,
+      reviewer: args.reviewer,
+      reason: args.reason,
+    }).then((value) => fromTransport<{ claim_id: string; review_status: string; appended: boolean }>(value)),
   listNipEntityInstruments: (args: { entityId?: string; asOf?: string; includeHistory?: boolean; limit?: number; offset?: number } = {}) =>
     nip.callTool('list_nip_entity_instruments', {
       entity_id: args.entityId,
@@ -84,6 +91,21 @@ export const narrativeApi = {
       review_status: args.reviewStatus, valid_from: args.validFrom, valid_to: args.validTo, supersedes_mapping_id: args.supersedesMappingId,
       reviewer: args.reviewer, reason: args.reason, evidence_refs: args.evidenceRefs ?? [], symbol_master: args.symbolMaster,
     }).then((value) => fromTransport<NipEntityInstrumentMapping>(value)),
+  listNipEntityMentions: (args: { unresolvedOnly?: boolean; limit?: number } = {}) =>
+    nip.callTool('list_nip_entity_mentions', { unresolved_only: args.unresolvedOnly ?? true, limit: args.limit ?? 100 }).then((value) => fromTransport<NipEntityMention[]>(value)),
+  listNipEntities: (limit = 100) =>
+    nip.callTool('list_nip_entities', { limit }).then((value) => fromTransport<NipCanonicalEntity[]>(value)),
+  reviewNipEntityMention: (args: { mentionId: string; decisionKind: 'resolve' | 'reject'; reviewer: string; reason: string; entityId?: string; entityKind?: string; displayName?: string }) =>
+    nip.callTool('review_nip_entity_mention', {
+      mention_id: args.mentionId, decision_kind: args.decisionKind, reviewer: args.reviewer, reason: args.reason,
+      entity_id: args.entityId, entity_kind: args.entityKind, display_name: args.displayName,
+    }).then((value) => fromTransport<NipCanonicalEntity | null>(value)),
+  computeNipFeatureSnapshot: (args: { entityId: string; windowStart: string; windowEnd: string; asOf: string }) =>
+    nip.callTool('compute_nip_feature_snapshot', {
+      entity_id: args.entityId, window_start: args.windowStart, window_end: args.windowEnd, as_of: args.asOf,
+    }).then((value) => fromTransport<NipFeatureSnapshot>(value)),
+  listNipFeatureSnapshots: (entityId: string, limit = 20) =>
+    nip.callTool('list_nip_feature_snapshots', { entity_id: entityId, limit }).then((value) => fromTransport<NipFeatureSnapshot[]>(value)),
   listPodcastSubscriptions: () => nip.callTool('list_podcast_subscriptions').then((value) => fromTransport<NipPodcastSubscription[]>(value)),
   refreshDuePodcastFeeds: () => nip.callTool('refresh_podcast_feeds').then((value) => fromTransport<{ results: Array<Record<string, unknown>> }>(value)),
   listPodcastEpisodes: (sourceId: string) => nip.callTool('list_podcast_episodes', { source_id: sourceId }).then((value) => fromTransport<NipPodcastEpisode[]>(value)),
@@ -200,7 +222,7 @@ export const narrativeApi = {
     nip.callTool('nip_grant_remote_consent', { actor: args.actor ?? 'local-user', reason: args.reason }).then((value) => fromTransport<NipProviderConsent>(value)),
   revokeRemoteConsent: (args: { actor?: string; reason?: string } = {}) =>
     nip.callTool('nip_revoke_remote_consent', { actor: args.actor ?? 'local-user', reason: args.reason }).then((value) => fromTransport<NipProviderConsent>(value)),
-  extractClaimsFromEvent: (eventId: string) => nip.callTool('extract_claims_from_event', { event_id: eventId }).then((value) => fromTransport<NipClaim[]>(value)),
+  extractClaimsFromEvent: (eventId: string) => nip.callTool('extract_claims_from_event', { event_id: eventId }).then((value) => fromTransport<{ extraction_run_id: string; model: string; claims_count: number; entity_candidates_count: number; entity_candidates_require_review: boolean }>(value)),
   buildAgentNarrativeGraph: (payload: NipAgentNarrativeGraphImport | Record<string, unknown>) =>
     nip.callTool('build_agent_narrative_graph', payload).then((value) => fromTransport<{ analysis: Record<string, unknown>; claims: NipClaim[]; graph: NipNarrativeGraph }>(value)),
   listEditorialReviewAudit: (candidateId: string) => nip.callTool('list_editorial_review_audit', { candidate_id: candidateId }).then((value) => fromTransport<NipEditorialReviewAudit[]>(value)),

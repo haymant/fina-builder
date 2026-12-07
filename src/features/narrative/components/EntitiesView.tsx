@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Button } from '../../../components/ui/button'
 import { PanelCard } from '../../shared/components/PanelCard'
+import { NipEntityPipeline } from './NipEntityPipeline'
 import { narrativeApi } from '../api'
 import { narrativeRepository } from '../repository'
 import type { NipEntityInstrumentMapping } from '../types'
@@ -136,6 +137,7 @@ export function EntitiesView({ asOf, initialEntity }: { asOf: string | null; ini
           </div>
         ) : <div className="narrative-empty" data-testid="entities-no-rows"><p>No fina-scraper entity rows in the last 24h at this as_of.</p><span>This view reads the fina-scraper lake, not the NIP claim ledger. Run the configured fina-scraper source profile for this source, then refresh; remote LLM consent is not required for the lake’s deterministic entity extraction.</span></div>}
       </PanelCard>
+      <NipEntityPipeline />
       <PanelCard title="NIP entity → TAC security mapping" subtitle="Canonical NIP crosswalk · separate from fina-scraper entity aggregation and from narrative feature exports" collapsible={false} bodyClassName="narrative-card-body" actions={<div className="flex gap-2"><Button variant="outline" size="sm" onClick={() => setMappingHistory((value) => !value)}>{mappingHistory ? 'Current revisions' : 'Show history'}</Button><Button variant="outline" size="sm" onClick={() => void loadMappings()}>Refresh</Button></div>}>
         <p className="mb-2 text-[10px] text-muted">Only an explicit reviewed decision with a TAC symbol-master boundary can become eligible. Surface names, canonical hints and ticker hints are never used to guess a mapping. This queue is point-in-time at <code>{asOf ?? 'now'}</code>.</p>
         {mappingError ? <div className="narrative-empty" data-testid="nip-mapping-error"><p>{mappingError}</p><span>Mappings remain fail-closed until the canonical NIP sidecar is available.</span></div>

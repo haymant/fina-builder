@@ -38,8 +38,9 @@ use nip_store::{
     AcquisitionBinding, AcquisitionDerivationResult, AcquisitionIngestResult,
     AcquisitionTranscriptRecord, FinaSiteProfile, NipClaimAnnotationRecord,
     NipClaimEntityLinkRecord, NipClaimRelationRecord, NipClaimReviewRecord, NipEntityMentionRecord,
-    NipEntityRecord, NipEntityResolutionRecord, NipFeatureSnapshotRecord, SnapshotManifest, Store,
-    StoreError, SubscriptionFetchStateUpdate, VideoProjectDeleteResult,
+    NipEntityRecord, NipEntityResolutionRecord, NipFeatureSnapshotRecord,
+    NipLlmEntityCandidateDraft, NipLlmExtractionDraft, SnapshotManifest, Store, StoreError,
+    SubscriptionFetchStateUpdate, VideoProjectDeleteResult,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -59,7 +60,9 @@ use podcast::{
     parse_rss_feed, scheduled_next_poll, validate_feed_url, AudioClient, FeedClient, FeedRequest,
     FeedValidationError,
 };
-use provider::{RigaBridgeClaimProvider, RigaBridgeProviderStatus, REMOTE_EXTRACTION_SCOPE};
+use provider::{
+    CombinedExtraction, RigaBridgeClaimProvider, RigaBridgeProviderStatus, REMOTE_EXTRACTION_SCOPE,
+};
 use semantic::{cluster_events, event_map, manifest, EmbeddingProvider, QdrantIndex};
 
 /// Input for creating a source of any kind. A podcast additionally creates a
@@ -158,6 +161,78 @@ impl PreparedExtraction {
             }
             PreparedClaimProvider::DirectLocal(provider) => provider.extract(&self.event),
         }
+    }
+
+    pub fn extract_combined(&self) -> Result<NipLlmExtractionDraft, NipError> {
+        let combined = match &self.provider {
+            PreparedClaimProvider::Riga { provider, status } => {
+                provider.extract_combined_with_status(&self.event, status)?
+            }
+            PreparedClaimProvider::DirectLocal(provider) => {
+                let claims = provider.extract(&self.event)?;
+                let (run_id, provider_kind, model, prompt_version) = claims
+                    .first()
+                    .map(|claim| {
+                        (
+                            claim.extraction_run_id.clone(),
+                            claim
+                                .provider_kind
+                                .clone()
+                                .unwrap_or_else(|| "local".into()),
+                            claim.model.clone(),
+                            claim.prompt_version.clone(),
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        (
+                            format!(
+                                "direct-local-{}",
+                                transcript_hash(self.event.event_id.as_str())
+                            ),
+                            "local".into(),
+                            "unknown".into(),
+                            "nip-claims-direct-local-openai-v1".into(),
+                        )
+                    });
+                CombinedExtraction {
+                    extraction_run_id: run_id,
+                    provider_kind,
+                    provider_id: Some("direct-local".into()),
+                    model,
+                    reasoning_effort: None,
+                    prompt_version,
+                    claims,
+                    entities: Vec::new(),
+                }
+            }
+        };
+        Ok(NipLlmExtractionDraft {
+            event_id: self.event.event_id.as_str().to_owned(),
+            extraction_run_id: combined.extraction_run_id,
+            provider_kind: combined.provider_kind,
+            provider_id: combined.provider_id,
+            model: combined.model,
+            reasoning_effort: combined.reasoning_effort,
+            prompt_version: combined.prompt_version,
+            claims: combined.claims,
+            entities: combined
+                .entities
+                .into_iter()
+                .map(|entity| NipLlmEntityCandidateDraft {
+                    surface_form: entity.surface_form,
+                    canonical_name_hint: entity.canonical_name_hint,
+                    entity_type: entity.entity_type,
+                    ticker_hint: entity.ticker_hint,
+                    confidence_millis: entity.confidence_millis,
+                    quote: entity.quote,
+                    quote_start_offset: entity.quote_start_offset,
+                    quote_end_offset: entity.quote_end_offset,
+                    start_offset: entity.start_offset,
+                    end_offset: entity.end_offset,
+                })
+                .collect(),
+            extracted_at: Utc::now(),
+        })
     }
 }
 
@@ -1118,7 +1193,10 @@ impl NipService {
     /// review records are diagnostic only and do not authorize acquisition.
     pub fn acquisition_profile_matches(&self) -> Result<Vec<AcquisitionSourceBinding>, NipError> {
         let sources = self.store.sources(true)?;
-        Ok(resolve_source_bindings(&self.config.acquisition_sites(), &sources))
+        Ok(resolve_source_bindings(
+            &self.config.acquisition_sites(),
+            &sources,
+        ))
     }
 
     pub fn ingest_acquisition_batch(
@@ -2153,6 +2231,11 @@ impl NipService {
         for claim in claims {
             self.store.store_claim(claim)?;
         }
+        Ok(())
+    }
+
+    pub fn commit_llm_extraction(&mut self, draft: &NipLlmExtractionDraft) -> Result<(), NipError> {
+        self.store.store_llm_extraction(draft)?;
         Ok(())
     }
 

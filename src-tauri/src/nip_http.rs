@@ -606,7 +606,10 @@ fn reap_stale_engine(pidfile: &Path) {
 #[cfg(unix)]
 fn reap_untracked_workspace_engines(scraper_binary: &Path) {
     let expected = scraper_binary.to_string_lossy();
-    let output = match Command::new("pgrep").args(["-alf", "fina-scraper"]).output() {
+    let output = match Command::new("pgrep")
+        .args(["-alf", "fina-scraper"])
+        .output()
+    {
         Ok(output) => output,
         Err(_) => return,
     };

@@ -23,7 +23,7 @@ describe('NarrativeWorkflowGuide', () => {
     const onOpen = vi.fn()
     render(<NarrativeWorkflowGuide onOpen={onOpen} />)
     fireEvent.click(screen.getByRole('button', { name: /From acquired source to research views/ }))
-    expect(screen.getByText(/NIP acquisition alone does not populate this lake/)).toBeTruthy()
+    expect(screen.getByText(/separate fina-scraper entity lake table and Radar still require/)).toBeTruthy()
     expect(screen.getAllByRole('listitem')[3].textContent).toContain('Run triage')
     expect(screen.getAllByRole('listitem')[3].textContent).toContain('it does not create a thesis')
     for (const [label, view] of [['Schedules', 'schedules'], ['Graph', 'graph'], ['Entities', 'entities'], ['Radar', 'radar'], ['Thesis', 'thesis']] as const) {
@@ -452,7 +452,7 @@ describe('TranscriptDialog', () => {
     const onExtract = vi.fn()
     const onOpenInList = vi.fn()
     render(<TranscriptDialog event={event} busy={false} status="3 claims committed" extractionAvailable onClose={vi.fn()} onExtract={onExtract} onOpenInList={onOpenInList} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Extract claims' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Extract claims + equity entities' }))
     fireEvent.click(screen.getByRole('button', { name: 'Show in event list' }))
     expect(onExtract).toHaveBeenCalled()
     expect(onOpenInList).toHaveBeenCalled()
@@ -490,7 +490,7 @@ function stubWorkspaceApi() {
   narrativeApiMock.listEpisodePage.mockResolvedValue({ episodes: [], total: 0, limit: 50, offset: 0, next_offset: null })
   narrativeApiMock.rebuildNarrativeClusters.mockResolvedValue([])
   narrativeApiMock.rebuildNarrativeGraph.mockResolvedValue(null)
-  narrativeApiMock.extractClaimsFromEvent.mockResolvedValue([])
+  narrativeApiMock.extractClaimsFromEvent.mockResolvedValue({ extraction_run_id: 'run-test', model: 'gpt-test', claims_count: 0, entity_candidates_count: 0, entity_candidates_require_review: true })
   narrativeApiMock.listPodcastTranscriptionJobs.mockResolvedValue([])
   narrativeApiMock.findPodcastEpisodeEvent.mockResolvedValue({ event: null })
 }
@@ -510,7 +510,7 @@ describe('claim extraction feedback', () => {
     render(<NarrativeWorkspace />)
     await waitFor(() => expect(screen.getByText('episode-1')).toBeTruthy())
     fireEvent.click(screen.getByText('episode-1'))
-    const extract = await screen.findByRole('button', { name: 'Extract claims' })
+    const extract = await screen.findByRole('button', { name: 'Extract claims + equity entities' })
     fireEvent.click(extract)
     const alerts = await screen.findAllByRole('alert')
     const alert = alerts.find((node) => node.textContent?.includes('provider run did not complete'))!
@@ -521,16 +521,16 @@ describe('claim extraction feedback', () => {
     await waitFor(() => expect(narrativeApiMock.providerStatus).toHaveBeenCalledTimes(2))
   })
 
-  it('calls the configured remote provider and reports a valid zero-claim response', async () => {
+  it('calls the configured provider and reports zero claims and entity candidates', async () => {
     stubWorkspaceApi()
     narrativeApiMock.providerStatus.mockResolvedValue(availableProvider)
-    narrativeApiMock.extractClaimsFromEvent.mockResolvedValueOnce([])
+    narrativeApiMock.extractClaimsFromEvent.mockResolvedValueOnce({ extraction_run_id: 'run-test', model: 'gpt-test', claims_count: 0, entity_candidates_count: 0, entity_candidates_require_review: true })
     render(<NarrativeWorkspace />)
     await waitFor(() => expect(screen.getByText('episode-1')).toBeTruthy())
     fireEvent.click(screen.getByText('episode-1'))
-    fireEvent.click(await screen.findByRole('button', { name: 'Extract claims' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Extract claims + equity entities' }))
     await waitFor(() => expect(narrativeApiMock.extractClaimsFromEvent).toHaveBeenCalledWith(event.event_id))
-    expect((await screen.findAllByText(/The remote provider completed extraction but returned no evidence-grounded claims/)).length).toBeGreaterThan(0)
+    expect((await screen.findAllByText(/0 claims and 0 equity candidates saved from gpt-test/)).length).toBeGreaterThan(0)
     expect(screen.queryByText(/no provider call was made/i)).toBeNull()
   })
 
@@ -541,7 +541,7 @@ describe('claim extraction feedback', () => {
     render(<NarrativeWorkspace />)
     await waitFor(() => expect(screen.getByText('episode-1')).toBeTruthy())
     fireEvent.click(screen.getByText('episode-1'))
-    fireEvent.click(await screen.findByRole('button', { name: 'Extract claims' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Extract claims + equity entities' }))
     const waiting = await screen.findByTestId('extraction-waiting')
     expect(waiting.textContent).toContain('host-selected claim provider')
   })
