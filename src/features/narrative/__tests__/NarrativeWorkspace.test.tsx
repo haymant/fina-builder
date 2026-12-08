@@ -10,7 +10,7 @@ const narrativeApiMock = vi.hoisted(() => ({
   signalSnapshot: vi.fn(), listEtfMappings: vi.fn(), listEditorialCandidates: vi.fn(),
   resourceStatus: vi.fn(), extractionStatus: vi.fn(), listNarrativeGraph: vi.fn(),
   providerStatus: vi.fn(), listPodcastTranscriptionJobs: vi.fn(), asrStatus: vi.fn(),
-  extractClaimsFromEvent: vi.fn(),
+  extractClaimsFromEvent: vi.fn(), listNipEntities: vi.fn(), listNipEntityMentions: vi.fn(),
   findPodcastEpisodeEvent: vi.fn(), startPodcastTranscription: vi.fn(),
   listMediaArtifacts: vi.fn(), listEpisodePage: vi.fn(), rebuildNarrativeClusters: vi.fn(),
   rebuildNarrativeGraph: vi.fn(), refreshDuePodcastFeeds: vi.fn(),
@@ -413,14 +413,23 @@ describe('GraphExplorer', () => {
   it('shows retained origins and links each node and edge back to its event', () => {
     const onOpenEvent = vi.fn()
     render(<GraphExplorer graph={graph} events={[event]} onOpenEvent={onOpenEvent} />)
+    fireEvent.click(screen.getByTestId('graph-tab-origins'))
     expect(screen.getByText('Retained origins')).toBeTruthy()
-    expect(screen.getByText('1 retained origins')).toBeTruthy()
+    expect(screen.getByTestId('graph-tab-origins').textContent).toContain('1')
     fireEvent.click(screen.getByRole('button', { name: 'episode-1' }))
     expect(onOpenEvent).toHaveBeenCalledWith('event-fixture-1')
+    fireEvent.click(screen.getByTestId('graph-tab-claims'))
     fireEvent.click(screen.getAllByRole('button', { name: /Origin episode-1/ })[0])
     expect(onOpenEvent).toHaveBeenCalledWith('event-fixture-1')
   })
 
+  it('filters graph records only when every search word matches', () => {
+    const view = render(<GraphExplorer graph={graph} events={[event]} onOpenEvent={vi.fn()} filter="episode-1 event-fixture-1" />)
+    fireEvent.click(screen.getByTestId('graph-tab-origins'))
+    expect(screen.getByRole('button', { name: 'episode-1' })).toBeTruthy()
+    view.rerender(<GraphExplorer graph={graph} events={[event]} onOpenEvent={vi.fn()} filter="episode-1 missing-word" />)
+    expect(screen.getByText('No retained origins match this filter.')).toBeTruthy()
+  })
   it('explains the prerequisites when the projection has no origin nodes', () => {
     const onBackToEvents = vi.fn()
     render(<GraphExplorer graph={{ ...graph, nodes: [], edges: [] }} events={[event]} onOpenEvent={vi.fn()} onBackToEvents={onBackToEvents} />)
@@ -431,6 +440,7 @@ describe('GraphExplorer', () => {
 
   it('renders an interactive map and keeps edge labels quiet until asked', () => {
     render(<GraphExplorer graph={graph} events={[event]} onOpenEvent={vi.fn()} />)
+    fireEvent.click(screen.getByTestId('graph-tab-map'))
     expect(screen.getByTestId('narrative-graph')).toBeTruthy()
     const nodeLabels = screen.getByRole('button', { name: 'Node labels' })
     const edgeLabels = screen.getByRole('button', { name: 'Edge labels' })
@@ -501,6 +511,8 @@ function stubWorkspaceApi() {
   narrativeApiMock.rebuildNarrativeClusters.mockResolvedValue([])
   narrativeApiMock.rebuildNarrativeGraph.mockResolvedValue(null)
   narrativeApiMock.extractClaimsFromEvent.mockResolvedValue({ extraction_run_id: 'run-test', model: 'gpt-test', claims_count: 0, entity_candidates_count: 0, entity_candidates_require_review: true })
+  narrativeApiMock.listNipEntities.mockResolvedValue([])
+  narrativeApiMock.listNipEntityMentions.mockResolvedValue([])
   narrativeApiMock.listPodcastTranscriptionJobs.mockResolvedValue([])
   narrativeApiMock.findPodcastEpisodeEvent.mockResolvedValue({ event: null })
 }
@@ -517,6 +529,7 @@ describe('claim extraction feedback', () => {
     stubWorkspaceApi()
     narrativeApiMock.searchEvents.mockResolvedValue({ events: [event, { ...event, event_id: 'event-edgar-nvda', source_id: 'edgar', source_native_id: 'nvda-filing', content_text: 'NVDA filing retained.' }], next_cursor: null })
     render(<NarrativeWorkspace />)
+    fireEvent.click(screen.getByTestId('event-review-tab-events'))
     const filter = await screen.findByTestId('event-review-filter')
     fireEvent.change(filter, { target: { value: 'edgar nvda' } })
     expect(screen.getByText('nvda-filing')).toBeTruthy()
@@ -528,6 +541,7 @@ describe('claim extraction feedback', () => {
     narrativeApiMock.providerStatus.mockResolvedValue(availableProvider)
     narrativeApiMock.extractClaimsFromEvent.mockRejectedValueOnce(new Error('the provider run did not complete'))
     render(<NarrativeWorkspace />)
+    fireEvent.click(screen.getByTestId('event-review-tab-events'))
     await waitFor(() => expect(screen.getByText('episode-1')).toBeTruthy())
     fireEvent.click(screen.getByText('episode-1'))
     const extract = await screen.findByRole('button', { name: 'Extract claims + equity entities' })
@@ -546,6 +560,7 @@ describe('claim extraction feedback', () => {
     narrativeApiMock.providerStatus.mockResolvedValue(availableProvider)
     narrativeApiMock.extractClaimsFromEvent.mockResolvedValueOnce({ extraction_run_id: 'run-test', model: 'gpt-test', claims_count: 0, entity_candidates_count: 0, entity_candidates_require_review: true })
     render(<NarrativeWorkspace />)
+    fireEvent.click(screen.getByTestId('event-review-tab-events'))
     await waitFor(() => expect(screen.getByText('episode-1')).toBeTruthy())
     fireEvent.click(screen.getByText('episode-1'))
     fireEvent.click(await screen.findByRole('button', { name: 'Extract claims + equity entities' }))
@@ -559,6 +574,7 @@ describe('claim extraction feedback', () => {
     narrativeApiMock.providerStatus.mockResolvedValue(availableProvider)
     narrativeApiMock.extractClaimsFromEvent.mockReturnValue(new Promise(() => {}))
     render(<NarrativeWorkspace />)
+    fireEvent.click(screen.getByTestId('event-review-tab-events'))
     await waitFor(() => expect(screen.getByText('episode-1')).toBeTruthy())
     fireEvent.click(screen.getByText('episode-1'))
     fireEvent.click(await screen.findByRole('button', { name: 'Extract claims + equity entities' }))
@@ -580,6 +596,7 @@ describe('NarrativeWorkspace derived projections', () => {
     narrativeApiMock.findPodcastEpisodeEvent.mockResolvedValue({ event })
     const onNipEpisodeSelection = vi.fn()
     render(<NarrativeWorkspace onNipEpisodeSelection={onNipEpisodeSelection} />)
+    fireEvent.click(screen.getByTestId('event-review-tab-episodes'))
     // The workspace mounts a large tree and loads ~15 endpoints plus the episode
     // page before the row appears (~1.5s on this VM, more under parallel load),
     // past the 1000ms default findByRole budget — wait longer instead.
@@ -597,6 +614,39 @@ describe('NarrativeWorkspace derived projections', () => {
     expect(narrativeApiMock.rebuildNarrativeGraph).toHaveBeenCalled()
     await waitFor(() => expect(screen.getByTestId('derived-refresh').textContent).toContain('Radar, Timeline, Graph and clusters'))
   }, 10000)
+
+  it('uses one shared all-words search in Graph and exposes its record subtabs', async () => {
+    stubWorkspaceApi()
+    narrativeApiMock.listNarrativeGraph.mockResolvedValue(graph)
+    render(<NarrativeWorkspace />)
+    fireEvent.click(screen.getByTestId('nav-graph'))
+    await screen.findByTestId('graph-tab-summary')
+    expect(screen.getAllByTestId('narrative-view-search')).toHaveLength(1)
+    fireEvent.change(screen.getByTestId('narrative-view-search'), { target: { value: 'episode-1 event-fixture-1' } })
+    fireEvent.click(screen.getByTestId('graph-tab-origins'))
+    expect(screen.getByRole('button', { name: 'episode-1' })).toBeTruthy()
+    expect(screen.getAllByTestId('narrative-view-search')).toHaveLength(1)
+  })
+
+  it('shows Events and accurate entity and Radar count summaries in the navigation', async () => {
+    stubWorkspaceApi()
+    narrativeApiMock.listNipEntities.mockResolvedValue([{}, {}])
+    narrativeApiMock.listNipEntityMentions.mockResolvedValue([{}, {}, {}])
+    narrativeApiMock.signalSnapshot.mockResolvedValue({ signals: Array.from({ length: 20 }, (_, index) => ({ signal_id: `signal-${index}` })), as_of: null, current_week_start: null, current_week_end: null } as never)
+    render(<NarrativeWorkspace />)
+
+    const events = await screen.findByTestId('nav-overview')
+    expect(events).toHaveTextContent('Events')
+    expect(events.getAttribute('title')).toContain('Canonical evidence:')
+    const entities = await screen.findByTestId('nav-entities')
+    await waitFor(() => expect(entities.querySelector('span')).toHaveTextContent('2'))
+    expect(entities.getAttribute('title')).toContain('Canonical NIP entities: 2')
+    expect(entities.getAttribute('title')).toContain('unresolved mentions: 3')
+    const radar = screen.getByTestId('nav-radar')
+    expect(radar.getAttribute('title')).toContain('weekly narrative signals: 20')
+    expect(screen.getByTestId('nav-sources').getAttribute('title')).toContain('worker profiles:')
+    expect(screen.getByTestId('nav-workers-schedules').getAttribute('title')).toContain('Defined workers:')
+  })
 
   it('does not re-derive jobs that finished before the workspace opened', async () => {
     stubWorkspaceApi()

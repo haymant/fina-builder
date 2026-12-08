@@ -53,11 +53,13 @@ export function RadarView({
   signals,
   signalWeek,
   onOpenEntity,
+  onRowsCountChange,
 }: {
   asOf: string | null
   signals: NipNarrativeSignal[]
   signalWeek: string | null
   onOpenEntity?: (entity: string) => void
+  onRowsCountChange?: (count: number) => void
 }) {
   const [tab, setTab] = useState<'hourly' | 'weekly'>('hourly')
   const [rows, setRows] = useState<RadarRow[]>([])
@@ -67,6 +69,7 @@ export function RadarView({
   const load = useCallback(async () => {
     if (!asOf) {
       setError('No as_of set — the radar needs the last completed scrape (or a chosen as_of) before it can query the lake.')
+      onRowsCountChange?.(0)
       return
     }
     setLoading(true)
@@ -84,14 +87,17 @@ export function RadarView({
           novelties.set(entity.entity, await scraperApi.queryNovelty({ asOf, entity: entity.entity, windowMin: 60 }))
         } catch { /* same */ }
       }))
-      setRows(buildRadarRows(response.entities ?? [], trends, novelties))
+      const nextRows = buildRadarRows(response.entities ?? [], trends, novelties)
+      setRows(nextRows)
+      onRowsCountChange?.(nextRows.length)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'The fina-scraper sidecar could not be reached.')
       setRows([])
+      onRowsCountChange?.(0)
     } finally {
       setLoading(false)
     }
-  }, [asOf])
+  }, [asOf, onRowsCountChange])
 
   useEffect(() => { void load() }, [load])
 
@@ -101,8 +107,8 @@ export function RadarView({
     <div data-testid="radar-view">
       <PanelCard title="Radar — hourly, per entity" subtitle={`MFT radar · as_of ${asOf ?? 'not set'} · z vs 30d baseline · n < 5 is insufficient data, never a signal`} collapsible={false} bodyClassName="narrative-card-body" actions={<Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>{loading ? 'Loading…' : 'Refresh'}</Button>}>
         <div className="flex gap-1" role="tablist" aria-label="Radar tabs">
-          <button type="button" role="tab" aria-selected={tab === 'hourly'} className={`narrative-chip ${tab === 'hourly' ? 'is-active' : ''}`} onClick={() => setTab('hourly')} data-testid="radar-tab-hourly">Hourly per-entity (default)</button>
-          <button type="button" role="tab" aria-selected={tab === 'weekly'} className={`narrative-chip ${tab === 'weekly' ? 'is-active' : ''}`} onClick={() => setTab('weekly')} data-testid="radar-tab-weekly">Weekly narrative radar</button>
+          <button type="button" role="tab" aria-selected={tab === 'hourly'} className={`narrative-chip ${tab === 'hourly' ? 'is-active' : ''}`} onClick={() => setTab('hourly')} data-testid="radar-tab-hourly" title={`${rows.length} hourly entity rows`}>Hourly per-entity (default) · {rows.length}</button>
+          <button type="button" role="tab" aria-selected={tab === 'weekly'} className={`narrative-chip ${tab === 'weekly' ? 'is-active' : ''}`} onClick={() => setTab('weekly')} data-testid="radar-tab-weekly" title={`${signals.length} weekly narrative signals`}>Weekly narrative radar · {signals.length}</button>
         </div>
         {tab === 'weekly' ? (
           <div className="mt-3" data-testid="radar-weekly">

@@ -6,7 +6,7 @@ import type { NipCanonicalEntity, NipEntityMention, NipFeatureSnapshot } from '.
 
 const entityKinds = ['company', 'security', 'person', 'product', 'theme', 'index', 'other']
 
-export function NipEntityPipeline() {
+export function NipEntityPipeline({ onCountsChange }: { onCountsChange?: (counts: { canonicalEntities: number; unresolvedMentions: number }) => void }) {
   const [mentions, setMentions] = useState<NipEntityMention[]>([])
   const [entities, setEntities] = useState<NipCanonicalEntity[]>([])
   const [selectedEntity, setSelectedEntity] = useState('')
@@ -31,13 +31,14 @@ export function NipEntityPipeline() {
       ])
       setMentions(nextMentions)
       setEntities(nextEntities)
+      onCountsChange?.({ canonicalEntities: nextEntities.length, unresolvedMentions: nextMentions.length })
       setSelectedEntity((current) => current || nextEntities[0]?.entity_id || '')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [onCountsChange])
 
   useEffect(() => { void reload() }, [reload])
 

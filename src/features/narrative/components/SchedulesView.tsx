@@ -3,6 +3,7 @@ import { Button } from '../../../components/ui/button'
 import { PanelCard } from '../../shared/components/PanelCard'
 import { narrativeApi } from '../api'
 import { BUNDLED_SITE_INVENTORY } from '../bundledSiteInventory'
+import { matchesAllFilterWords, searchText } from '../filtering'
 import type { ScraperSiteInventory, ScraperStatus } from '../scraperTypes'
 import type { NipAcquisitionJob, NipPodcastSubscription, NipResourceStatus, NipSource } from '../types'
 
@@ -44,12 +45,16 @@ export function SchedulesView({
   resource,
   subscriptions,
   sources,
+  section = 'all',
+  filter = '',
 }: {
   status: ScraperStatus | null
   sidecarError: string | null
   resource: NipResourceStatus | null
   subscriptions: NipPodcastSubscription[]
   sources: NipSource[]
+  section?: 'all' | 'schedules' | 'diagnostics'
+  filter?: string
 }) {
   const schedules = status?.schedules ?? []
   const storage = status?.storage
@@ -111,7 +116,19 @@ export function SchedulesView({
     if (!matchingProfileFor(source)) return 'No unique enabled podcast profile matches this feed URL; check the profile is enabled and its feed URL matches this source.'
     return null
   }
-  const visibleSubscriptions = subscriptions.filter((subscription) => showRemovedSubscriptions || subscription.state !== 'removed')
+  const visibleSubscriptions = subscriptions.filter((subscription) =>
+    (showRemovedSubscriptions || subscription.state !== 'removed') && matchesAllFilterWords(searchText(
+      subscription.show_name, subscription.source_id, subscription.feed_url, subscription.state,
+      subscription.last_error_code, subscription.consecutive_failures, subscription.last_checked_at, subscription.next_poll_at,
+      sourceById.get(subscription.source_id)?.state, sourceById.get(subscription.source_id)?.poll_interval_minutes,
+    ), filter))
+  const visiblePodcastSources = podcastSources.filter((source) => matchesAllFilterWords(searchText(source.display_name, source.source_id, source.locator, source.state, source.rights_status, source.poll_interval_minutes, matchingProfileFor(source)?.site_id, ineligibleReason(source)), filter))
+  const visibleJobs = jobs.filter((job) => matchesAllFilterWords(searchText(JSON.stringify(job), sourceById.get(job.source_id)?.display_name), filter))
+  const visibleSchedules = schedules.filter((schedule) => matchesAllFilterWords(searchText(
+    schedule.site_id, schedule.enabled, schedule.poll_interval_min, schedule.next_run, schedule.llm_daily_budget,
+    schedule.thesis_daily_budget, schedule.last_run?.run_id, schedule.last_run?.status, schedule.last_run?.started_at,
+    schedule.last_run?.finished_at, JSON.stringify(schedule.last_run?.summary), schedule.last_run?.error,
+  ), filter))
   const removedSubscriptionCount = subscriptions.filter((subscription) => subscription.state === 'removed').length
   const runNow = async (source: NipSource) => {
     setBusySource(source.source_id)
@@ -132,6 +149,7 @@ export function SchedulesView({
     : null
 
   return <div className="space-y-3" data-testid="schedules-view">
+    {section !== 'diagnostics' ? <>
     <PanelCard title="NIP podcast subscriptions" subtitle="NIP owns source identity, lifecycle, and polling intent; subscription state below is read directly from NIP" collapsible={false} bodyClassName="narrative-card-body">
       <p className="text-[11px] text-muted">NIP owns the schedule intent and acquisition record. Manual runs require an active podcast source, approved rights, and one enabled podcast profile with the same canonical feed URL.</p>
       {resource ? <p className="mt-2 text-[10px] text-muted" data-testid="nip-scheduler-status">NIP scheduler: every {resource.scheduler_interval_seconds / 3600}h · {resource.scheduler_state}</p> : <p className="mt-2 text-[10px] text-muted" data-testid="nip-scheduler-status">NIP scheduler status unavailable.</p>}
@@ -162,7 +180,7 @@ export function SchedulesView({
       <p className="text-[10px] text-muted">Run now does not edit a schedule or invoke the legacy scraper trigger. NIP rechecks the unique profile/feed match, source state and rights before dispatch. Active jobs refresh automatically.</p>
       {acquisitionError ? <p className="mt-2 text-[11px] text-red-600" role="alert" data-testid="acquisition-run-error">NIP acquisition operation failed: {acquisitionError}</p> : null}
       {acquisitionNotice ? <p className="mt-2 text-[11px] text-muted" role="status" data-testid="acquisition-run-notice">{acquisitionNotice}</p> : null}
-      {podcastSources.length ? <div className="mt-3 space-y-2" data-testid="eligible-acquisition-sources">{podcastSources.map((source) => {
+      {visiblePodcastSources.length ? <div className="mt-3 space-y-2" data-testid="eligible-acquisition-sources">{visiblePodcastSources.map((source) => {
         const matchingProfile = matchingProfileFor(source)
         const reason = ineligibleReason(source)
         const active = jobs.some((job) => job.source_id === source.source_id && (job.state === 'queued' || job.state === 'running'))
@@ -171,9 +189,9 @@ export function SchedulesView({
           <Button size="sm" variant="outline" disabled={Boolean(reason) || Boolean(busySource) || active || loadingAcquisitions} title={reason ?? (active ? 'An acquisition job is already running for this source.' : 'Run this NIP source now')} onClick={() => void runNow(source)} data-testid={`acquisition-run-now-${source.source_id}`}>{busySource === source.source_id ? 'Submitting…' : active ? 'Acquisition running…' : 'Run now'}</Button>
         </article>
       })}</div> : <div className="mt-3 rounded border border-line bg-panel p-2" data-testid="no-eligible-acquisition-sources"><p className="text-[11px] text-main">No podcast NIP source is available to run yet.</p><p className="mt-1 text-[10px] text-muted">Add an active podcast source, approve its rights, and ensure an enabled podcast profile has the same feed URL. NIP resolves the unique match automatically.</p></div>}
-      {jobs.length ? <div className="mt-4 overflow-x-auto"><h3 className="mb-2 text-xs font-semibold text-main">Recent acquisition jobs</h3><table className="narrative-table" data-testid="acquisition-jobs-table"><thead><tr><th>Started</th><th>Source / worker</th><th>Trigger</th><th>State</th><th>Ingested / rejected</th><th>Outcomes / diagnostics</th></tr></thead><tbody>{jobs.map((job) => <tr key={job.job_id} data-testid={`acquisition-job-${job.job_id}`}><td>{formatDate(job.started_at)}<span className="block text-[10px] text-muted">{job.job_id}</span></td><td>{sourceById.get(job.source_id)?.display_name ?? job.source_id}<span className="block text-[10px] text-muted">{job.worker_site_id}</span></td><td>{job.trigger_origin}</td><td><span className="narrative-chip">{job.state}</span>{job.completed_at ? <span className="block text-[10px] text-muted">finished {formatDate(job.completed_at)}</span> : null}</td><td>{job.accepted_items} accepted · {job.rejected_items} rejected</td><td>{job.item_outcomes?.length ? job.item_outcomes.map((outcome, index) => <span className="block text-[10px]" key={`${outcome.worker_item_id ?? 'item'}-${index}`}>{outcome.status}{outcome.detail ? ` · ${outcome.detail}` : ''}</span>) : null}{job.diagnostics?.map((diagnostic, index) => <span className="block text-[10px] text-amber-700" key={`${job.job_id}-diagnostic-${index}`}>{diagnostic}</span>) || '—'}</td></tr>)}</tbody></table></div> : <p className="mt-3 text-[10px] text-muted" data-testid="acquisition-jobs-empty">No NIP acquisition jobs reported yet.</p>}
-    </PanelCard>
-
+      {visibleJobs.length ? <div className="mt-4 overflow-x-auto"><h3 className="mb-2 text-xs font-semibold text-main">Recent acquisition jobs</h3><table className="narrative-table" data-testid="acquisition-jobs-table"><thead><tr><th>Started</th><th>Source / worker</th><th>Trigger</th><th>State</th><th>Ingested / rejected</th><th>Outcomes / diagnostics</th></tr></thead><tbody>{visibleJobs.map((job) => <tr key={job.job_id} data-testid={`acquisition-job-${job.job_id}`}><td>{formatDate(job.started_at)}<span className="block text-[10px] text-muted">{job.job_id}</span></td><td>{sourceById.get(job.source_id)?.display_name ?? job.source_id}<span className="block text-[10px] text-muted">{job.worker_site_id}</span></td><td>{job.trigger_origin}</td><td><span className="narrative-chip">{job.state}</span>{job.completed_at ? <span className="block text-[10px] text-muted">finished {formatDate(job.completed_at)}</span> : null}</td><td>{job.accepted_items} accepted · {job.rejected_items} rejected</td><td>{job.item_outcomes?.length ? job.item_outcomes.map((outcome, index) => <span className="block text-[10px]" key={`${outcome.worker_item_id ?? 'item'}-${index}`}>{outcome.status}{outcome.detail ? ` · ${outcome.detail}` : ''}</span>) : null}{job.diagnostics?.map((diagnostic, index) => <span className="block text-[10px] text-amber-700" key={`${job.job_id}-diagnostic-${index}`}>{diagnostic}</span>) || '—'}</td></tr>)}</tbody></table></div> : <p className="mt-3 text-[10px] text-muted" data-testid="acquisition-jobs-empty">No NIP acquisition jobs reported yet.</p>}
+    </PanelCard></> : null}
+    {section !== 'schedules' ? <>
     <PanelCard title="Legacy worker schedule diagnostics" subtitle="Read-only compatibility snapshot · not the NIP product scheduler" collapsible={false} bodyClassName="narrative-card-body">
       {sidecarError ? <p className="text-[11px] text-amber-700" role="status" data-testid="legacy-schedule-sidecar-error">Compatibility worker unavailable: {sidecarError}. No worker schedule can be edited or triggered here.</p> : null}
       {status?.budgets ? <div className="mt-2 grid gap-3 sm:grid-cols-2" data-testid="legacy-schedule-budgets">
@@ -181,8 +199,8 @@ export function SchedulesView({
         <BudgetBar label="Worker theses used today" used={status.budgets.theses_today} budget={status.budgets.thesis_daily_budget} testId="budget-thesis" />
         <p className="text-[10px] text-muted sm:col-span-2">Compatibility budget date {status.budgets.date}; values are displayed as reported and do not control NIP.</p>
       </div> : null}
-      {schedules.length ? <div className="mt-3 space-y-2">
-        {schedules.map((schedule) => <article className="evidence-card" key={schedule.site_id} data-testid={`legacy-schedule-row-${schedule.site_id}`}>
+      {visibleSchedules.length ? <div className="mt-3 space-y-2">
+        {visibleSchedules.map((schedule) => <article className="evidence-card" key={schedule.site_id} data-testid={`legacy-schedule-row-${schedule.site_id}`}>
           <div className="flex flex-wrap items-center justify-between gap-2"><strong className="text-xs text-main">{schedule.site_id}</strong><span className="flex flex-wrap gap-1"><span className="narrative-chip">legacy snapshot</span><span className="narrative-chip">{schedule.enabled ? 'enabled' : 'paused'}</span><span className="narrative-chip">every {schedule.poll_interval_min} min</span></span></div>
           <dl className="narrative-provenance mt-2">
             <div><dt>Reported next run</dt><dd>{schedule.enabled ? formatDate(schedule.next_run) : 'paused — no next run'}</dd></div>
@@ -206,6 +224,6 @@ export function SchedulesView({
         <div><dt>Initialization marker / status</dt><dd data-testid="scraper-storage-initialized">{storage.initialization_status ?? (storage.initialized ? 'initialized' : 'not initialized')} · schema {storage.schema_version ? `v${storage.schema_version}` : 'unknown'}</dd></div>
       </dl> : <p className="text-[11px] text-muted" data-testid="scraper-storage-unavailable">{storageUnavailable}</p>}
       <p className="mt-2 text-[10px] text-muted">Legacy lake Parquet is not imported as NIP DuckDB event rows; no migration or reconciliation runs here.</p>
-    </PanelCard>
+    </PanelCard></> : null}
   </div>
 }

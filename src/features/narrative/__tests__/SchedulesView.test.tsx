@@ -36,9 +36,10 @@ const resource: NipResourceStatus = {
   semantic_index_state: 'disabled', semantic_model: null, warnings: [],
 }
 
-async function renderView(input: { status?: ScraperStatus | null; sidecarError?: string | null } = {}) {
-  const rendered = render(<SchedulesView status={input.status === undefined ? status : input.status} sidecarError={input.sidecarError ?? null} resource={resource} subscriptions={subscriptions} sources={sources} />)
-  await screen.findByTestId('acquisition-jobs-empty')
+async function renderView(input: { status?: ScraperStatus | null; sidecarError?: string | null; section?: 'all' | 'schedules' | 'diagnostics'; filter?: string } = {}) {
+  const rendered = render(<SchedulesView status={input.status === undefined ? status : input.status} sidecarError={input.sidecarError ?? null} resource={resource} subscriptions={subscriptions} sources={sources} section={input.section} filter={input.filter} />)
+  if (input.section === 'diagnostics') await screen.findByTestId('legacy-schedule-row-alpaca-news')
+  else await screen.findByTestId('acquisition-jobs-empty')
   return rendered
 }
 
@@ -56,6 +57,17 @@ describe('SchedulesView (NIP authority)', () => {
     expect(row.textContent).toContain('30 min')
     expect(row.textContent).toContain('FEED_500 · 2 failures')
     expect(screen.getByTestId('nip-scheduler-status').textContent).toContain('running')
+  })
+
+  it('separates NIP schedules from legacy diagnostics and filters each section by all words', async () => {
+    const view = await renderView({ section: 'schedules', filter: 'nip show FEED_500' })
+    expect(screen.getByTestId('nip-subscription-row-nip-show')).toBeTruthy()
+    expect(screen.queryByTestId('legacy-schedule-row-alpaca-news')).toBeNull()
+    view.rerender(<SchedulesView status={status} sidecarError={null} resource={resource} subscriptions={subscriptions} sources={sources} section="schedules" filter="missing record" />)
+    expect(screen.queryByTestId('nip-subscription-row-nip-show')).toBeNull()
+    view.rerender(<SchedulesView status={status} sidecarError={null} resource={resource} subscriptions={subscriptions} sources={sources} section="diagnostics" filter="alpaca new" />)
+    expect(screen.getByTestId('legacy-schedule-row-alpaca-news')).toBeTruthy()
+    expect(screen.queryByTestId('nip-subscription-row-nip-show')).toBeNull()
   })
 
   it('shows legacy worker schedule details as a read-only diagnostic only', async () => {

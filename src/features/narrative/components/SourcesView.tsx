@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Search, Star } from 'lucide-react'
+import { Star } from 'lucide-react'
 import { safeLoad } from 'js-yaml'
 import { Button } from '../../../components/ui/button'
 import { PanelCard } from '../../shared/components/PanelCard'
@@ -125,7 +125,9 @@ export function SourcesView({
   siteInventory = [],
   scraperInventoryKnown = false,
   storage = null,
+  searchFilter = '',
   onChanged,
+  onCountsChange,
 }: {
   sources: NipSource[]
   subscriptions: NipPodcastSubscription[]
@@ -134,9 +136,10 @@ export function SourcesView({
   siteInventory?: ScraperSiteInventory[]
   scraperInventoryKnown?: boolean
   storage?: ScraperStorage | null
+  searchFilter?: string
   onChanged: () => Promise<void>
+  onCountsChange?: (counts: { registeredSources: number; workerProfiles: number }) => void
 }) {
-  const [search, setSearch] = useState('')
   const [filter, setFilter] = useState<SourceFilter>(loadSourceFilter)
   const [sort, setSort] = useState<SourceSort>('name')
   const [favourites, setFavourites] = useState<Set<string>>(loadFavourites)
@@ -153,10 +156,14 @@ export function SourcesView({
   const [profileBusy, setProfileBusy] = useState(false)
   const [profileMessage, setProfileMessage] = useState<string | null>(null)
   const [profileMessageIsError, setProfileMessageIsError] = useState(false)
+  const [sourceTab, setSourceTab] = useState<'sources' | 'profiles'>('sources')
   const displayedSiteInventory = useMemo(
     () => siteInventory.length > 0 ? siteInventory : BUNDLED_SITE_INVENTORY,
     [siteInventory],
   )
+  useEffect(() => {
+    onCountsChange?.({ registeredSources: sources.length, workerProfiles: displayedSiteInventory.length })
+  }, [sources.length, displayedSiteInventory.length, onCountsChange])
 
   const startCreateProfile = () => {
     setProfileEditId('__new__')
@@ -188,6 +195,10 @@ export function SourcesView({
     scraperInventoryKnown,
   })])), [sources, subscriptionBySource, scraperSchedules, displayedSiteInventory, scraperInventoryKnown])
   const bindingCandidateSiteCount = displayedSiteInventory.filter((site) => site.kind.toLowerCase() === 'podcast' && site.enabled).length
+  const visibleSiteInventory = displayedSiteInventory.filter((site) => matchesAllFilterWords(searchText(
+    site.site_id, site.display_name, site.kind, site.enabled ? 'enabled' : 'disabled', site.poll_interval_min,
+    site.feed_url, site.source_seed_status, site.schedule_seed_status, site.credential_status,
+  ), searchFilter))
   useEffect(() => { saveFavourites(favourites) }, [favourites])
 
   const openProfileEditor = async (siteId: string) => {
@@ -267,7 +278,7 @@ export function SourcesView({
         const subscription = subscriptionBySource.get(source.source_id)
         if (!subscription?.last_error_code && (subscription?.consecutive_failures ?? 0) === 0) return false
       }
-      if (!matchesAllFilterWords(searchText(source.display_name, source.locator, source.topics.join(' '), source.source_id), search)) return false
+      if (!matchesAllFilterWords(searchText(source.display_name, source.locator, source.topics.join(' '), source.source_id, source.kind, source.state, source.rights_status, source.event_count, source.episode_count, source.poll_interval_minutes, subscriptionBySource.get(source.source_id)?.last_error_code, subscriptionBySource.get(source.source_id)?.consecutive_failures), searchFilter)) return false
       return true
     })
     const byName = (a: NipSource, b: NipSource) => a.display_name.localeCompare(b.display_name)
@@ -278,7 +289,7 @@ export function SourcesView({
     const sorted = [...rows].sort(sort === 'errors' ? byErrors : sort === 'last-checked' ? byLastChecked : byName)
     // Favourites pin to the top of their group.
     return sorted.sort((a, b) => Number(favourites.has(b.source_id)) - Number(favourites.has(a.source_id)))
-  }, [sources, filter, search, sort, favourites, subscriptionBySource])
+  }, [sources, filter, searchFilter, sort, favourites, subscriptionBySource])
 
   const groups = useMemo(() => {
     const map = new Map<string, NipSource[]>()
@@ -387,12 +398,14 @@ export function SourcesView({
 
   return (
     <div className="space-y-3" data-testid="sources-view">
-      <PanelCard title="Sources & worker profiles" subtitle="One setup surface: choose a predefined profile, confirm rights once, then define and run a worker" collapsible={false} bodyClassName="narrative-card-body" actions={<Button type="button" size="sm" onClick={() => setAddOpen(true)} data-testid="add-source-open">Add source</Button>}>
+      <div className="narrative-subtabs" role="tablist" aria-label="Source sections">
+        {([['sources', `Registered sources · ${sources.length}`], ['profiles', `Worker profiles · ${displayedSiteInventory.length}`]] as const).map(([tab, label]) => <button type="button" role="tab" aria-selected={sourceTab === tab} className={sourceTab === tab ? 'is-active' : ''} onClick={() => setSourceTab(tab)} key={tab} data-testid={`sources-tab-${tab}`} title={tab === 'sources' ? `${sources.length} registered sources` : `${displayedSiteInventory.length} worker profiles`}>{label}</button>)}
+      </div>
+      {sourceTab === 'sources' ? <PanelCard title="Registered sources" subtitle="NIP-owned source records; rights, status, and acquisition state" collapsible={false} bodyClassName="narrative-card-body" actions={<Button type="button" size="sm" onClick={() => setAddOpen(true)} data-testid="add-source-open">Add source</Button>}>
         <p className="mb-2 text-[10px] text-muted" data-testid="narrative-storage-paths">NIP_LAKE_DIR: <code>{storage?.lake_dir ?? 'loading'}</code> · derived NIP_DATA_DIR: <code>{storage?.data_dir ?? 'loading'}</code> · DuckDB and scraper Parquet remain separate stores; rows are not auto-imported.</p>
-        <p className="mb-2 text-[10px] text-muted" data-testid="source-prefill-entry-hint">Predefined profiles from <code>modules/fina-scraper/sites/*.yaml</code> are listed below. Choose <strong>Add source</strong> to create the NIP source and connect its worker profile in one rights-confirmed action.</p>
+        <p className="mb-2 text-[10px] text-muted" data-testid="source-prefill-entry-hint">Predefined profiles from <code>modules/fina-scraper/sites/*.yaml</code> are listed in Worker profiles. Choose <strong>Add source</strong> to create the NIP source and connect its worker profile in one rights-confirmed action.</p>
         <p className="mb-2 text-[10px] text-muted" data-testid="source-run-now-hint">After setup, open <strong>Workers &amp; schedules</strong> to define cadence, run manually, and inspect jobs. The backend still records source identity, profile revision, and worker execution separately for auditability.</p>
         <div className="flex flex-wrap items-center gap-2">
-          <label className="flex min-w-52 flex-1 items-center gap-2 text-[11px] text-muted"><Search size={13} /><input type="search" aria-label="Search sources" placeholder="Search name, locator, topics…" value={search} onChange={(event) => setSearch(event.target.value)} data-testid="sources-search" className="min-w-0 flex-1" /></label>
           <label className="text-[11px] text-muted">Sort <select aria-label="Sort sources" value={sort} onChange={(event) => setSort(event.target.value as SourceSort)} data-testid="sources-sort"><option value="name">Name</option><option value="last-checked">Last checked</option><option value="errors">Error count</option></select></label>
         </div>
         <div className="mt-2 flex flex-wrap gap-1" role="group" aria-label="Source filter">
@@ -458,17 +471,17 @@ export function SourcesView({
             <p className="mt-1">A YAML profile defines how a worker acquires a source. Creating a source from a profile connects the two in one action; their backend records remain separate so rights, profile revisions, and jobs remain auditable.</p>
           </div>
         ) : <p className="mt-3 text-[11px] text-muted">No sources match the current search or filter.</p>}
-      </PanelCard>
-      <PanelCard title="Predefined worker profiles" subtitle="Loaded from modules/fina-scraper/sites/*.yaml · CRUD remains available" collapsible={false} bodyClassName="narrative-card-body" actions={<Button type="button" size="sm" onClick={startCreateProfile} data-testid="scraper-profile-create">Create profile</Button>}>
+      </PanelCard> : null}
+      {sourceTab === 'profiles' ? <PanelCard title="Predefined worker profiles" subtitle="Loaded from modules/fina-scraper/sites/*.yaml · CRUD remains available" collapsible={false} bodyClassName="narrative-card-body" actions={<Button type="button" size="sm" onClick={startCreateProfile} data-testid="scraper-profile-create">Create profile</Button>}>
         <p className="text-[10px] text-muted">Each row is a source acquisition template: feed identity, extraction policy, cadence defaults, credentials, and seed status. Select one from Add source to create its approved source and connect it without a second binding screen. Editing still uses strict validation, revision guards, backups, and atomic YAML writes.</p>
         {siteInventory.length === 0 ? <p className="mt-1 text-[10px] text-amber-700" role="status" data-testid="scraper-inventory-fallback">The scraper status response returned no YAML sites; showing bundled module templates. User-added or archived profiles require a non-empty current scraper inventory to be reflected here.</p> : null}
         {(scraperInventoryKnown || displayedSiteInventory.length > 0) ? <p className="mt-1 text-[10px] text-muted" data-testid="worker-profile-eligibility">{bindingCandidateSiteCount} of {displayedSiteInventory.length} profiles are enabled podcast profiles available for source setup; all profiles remain visible for CRUD and diagnostics.</p> : null}
-        {displayedSiteInventory.length ? (
+        {visibleSiteInventory.length ? (
           <div className="mt-2 overflow-x-auto">
             <table className="narrative-table narrative-table-fixed narrative-worker-table" data-testid="scraper-site-inventory">
               <thead><tr><th>Site</th><th>Kind</th><th>State</th><th>Interval</th><th>Feed URL</th><th>Source seed</th><th>Schedule seed</th><th>Credentials</th><th>Profile</th></tr></thead>
               <tbody>
-                {displayedSiteInventory.map((site) => (
+                {visibleSiteInventory.map((site) => (
                   <tr key={site.site_id} data-testid={`scraper-inventory-row-${site.site_id}`}>
                     <td title={`${site.display_name} · ${site.site_id}`}><strong className="block truncate text-xs text-main">{site.display_name}</strong><span className="block truncate text-[10px] text-muted">{site.site_id}</span></td>
                     <td title={site.kind}><span className="block truncate" title={site.kind}>{site.kind}</span></td>
@@ -484,8 +497,8 @@ export function SourcesView({
               </tbody>
             </table>
           </div>
-        ) : <p className="mt-2 text-[11px] text-muted" data-testid="scraper-inventory-empty">No YAML site inventory was reported by this status response (it may be loading, unavailable, or from an older sidecar).</p>}
-      </PanelCard>
+        ) : displayedSiteInventory.length ? <p className="mt-2 text-[11px] text-muted">No worker profiles match this search.</p> : <p className="mt-2 text-[11px] text-muted" data-testid="scraper-inventory-empty">No YAML site inventory was reported by this status response (it may be loading, unavailable, or from an older sidecar).</p>}
+      </PanelCard> : null}
       {profileEditId ? (
         <div className="narrative-dialog-backdrop" data-testid="scraper-profile-editor" onMouseDown={() => { if (!profileBusy) setProfileEditId(null) }}>
           <div className="narrative-dialog" role="dialog" aria-modal="true" aria-label={`Edit scraper profile ${profileEditId}`} onMouseDown={(event) => event.stopPropagation()}>

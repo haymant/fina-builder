@@ -45,18 +45,29 @@ const events: NipEvent[] = []
 beforeEach(() => { vi.clearAllMocks(); window.localStorage.clear() })
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); window.localStorage.clear() })
 
-async function renderView(inventory: ScraperSiteInventory[] = siteInventory, inventoryKnown = true, viewSources: NipSource[] = sources) {
-  const rendered = render(<SourcesView sources={viewSources} subscriptions={subscriptions} events={events} scraperSchedules={schedules} siteInventory={inventory} scraperInventoryKnown={inventoryKnown} onChanged={vi.fn(async () => {})} />)
+async function renderView(inventory: ScraperSiteInventory[] = siteInventory, inventoryKnown = true, viewSources: NipSource[] = sources, searchFilter = '') {
+  const rendered = render(<SourcesView sources={viewSources} subscriptions={subscriptions} events={events} scraperSchedules={schedules} siteInventory={inventory} scraperInventoryKnown={inventoryKnown} searchFilter={searchFilter} onChanged={vi.fn(async () => {})} />)
   await waitFor(() => expect(screen.getByTestId('sources-view')).toBeTruthy())
   return rendered
 }
 
 describe('SourcesView (NIP authority)', () => {
+  it('shows distinct counted subtabs and labels the registered-source card accurately', async () => {
+    await renderView()
+    expect(screen.getByTestId('sources-tab-sources')).toHaveTextContent('Registered sources · 3')
+    expect(screen.getByTestId('sources-tab-sources').getAttribute('title')).toBe('3 registered sources')
+    expect(screen.getByRole('heading', { name: 'Registered sources' })).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('sources-tab-profiles'))
+    expect(screen.getByTestId('sources-tab-profiles')).toHaveTextContent('Worker profiles · 3')
+    expect(screen.getByTestId('sources-tab-profiles').getAttribute('title')).toBe('3 worker profiles')
+  })
+
   it('explains why row Edit actions are absent until the first NIP source is registered', async () => {
     await renderView(siteInventory, true, [])
     expect(screen.getByTestId('sources-empty-state').textContent).toContain('No NIP sources are registered yet')
     expect(screen.getByTestId('sources-empty-state').textContent).toContain('Use Add source above to register a feed')
     expect(screen.getByTestId('add-source-open').textContent).toBe('Add source')
+    fireEvent.click(screen.getByTestId('sources-tab-profiles'))
     expect(screen.getByTestId('scraper-inventory-row-fina-site-a')).toBeTruthy()
     expect(screen.queryByTestId('source-table-row-fina-site-a')).toBeNull()
   })
@@ -71,6 +82,7 @@ describe('SourcesView (NIP authority)', () => {
 
   it('shows bundled predefined site YAML when an older status response omits inventory', async () => {
     await renderView([], false)
+    fireEvent.click(screen.getByTestId('sources-tab-profiles'))
     expect(screen.getByTestId('scraper-inventory-fallback').textContent).toContain('showing bundled module templates')
     expect(screen.getByTestId('scraper-inventory-row-toptradersunplugged')).toBeTruthy()
     expect(screen.getByTestId('scraper-inventory-row-reuters-rss').textContent).toContain('bundled template')
@@ -78,6 +90,7 @@ describe('SourcesView (NIP authority)', () => {
 
   it('shows bundled predefined site YAML when status reports a known but empty inventory', async () => {
     await renderView([], true)
+    fireEvent.click(screen.getByTestId('sources-tab-profiles'))
     expect(screen.getByTestId('scraper-inventory-fallback').textContent).toContain('returned no YAML sites')
     expect(screen.getByTestId('scraper-inventory-row-toptradersunplugged')).toBeTruthy()
     expect(screen.getByTestId('scraper-inventory-row-reuters-rss')).toBeTruthy()
@@ -162,18 +175,18 @@ describe('SourcesView (NIP authority)', () => {
     expect(table.className).toContain('narrative-table-fixed')
     expect(screen.getByTestId('source-table-row-ttu-podcast').querySelector('td:nth-child(3)')?.getAttribute('title')).toContain('TTU Podcast')
     expect(screen.getByTestId('source-table-row-ttu-podcast').querySelector('[title="https://example.com/feed.xml"]')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('sources-tab-profiles'))
     const workerFeed = screen.getByTestId('scraper-inventory-row-fina-site-a').querySelector('td:nth-child(5) span')
     expect(workerFeed?.getAttribute('title')).toBe('https://example.com/feed.xml')
     expect(workerFeed?.className).toContain('truncate')
     expect(screen.getByTestId('scraper-site-inventory').className).toContain('narrative-worker-table')
   })
 
-  it('search filters rows and the Errors filter finds the failing NIP subscription', async () => {
-    await renderView()
-    fireEvent.change(screen.getByTestId('sources-search'), { target: { value: 'alpaca' } })
+  it('uses the shared all-words search and keeps the Errors filter behavior', async () => {
+    const view = await renderView(siteInventory, true, sources, 'alpaca news')
     expect(screen.queryByTestId('source-table-row-ttu-podcast')).toBeNull()
     expect(screen.getByTestId('source-table-row-alpaca-news')).toBeTruthy()
-    fireEvent.change(screen.getByTestId('sources-search'), { target: { value: '' } })
+    view.rerender(<SourcesView sources={sources} subscriptions={subscriptions} events={events} scraperSchedules={schedules} siteInventory={siteInventory} scraperInventoryKnown onChanged={vi.fn(async () => {})} />)
     fireEvent.click(screen.getByTestId('sources-filter-errors'))
     expect(screen.queryByTestId('source-table-row-alpaca-news')).toBeNull()
     expect(screen.getByTestId('source-table-row-ttu-podcast')).toBeTruthy()
@@ -192,19 +205,21 @@ describe('SourcesView (NIP authority)', () => {
 
   it('shows compatibility YAML inventory separately without creating NIP source rows', async () => {
     await renderView(siteInventory)
+    expect(screen.getByTestId('source-managed-by-alpaca-news').textContent).toBe('NIP')
+    expect(screen.getByTestId('source-prefill-entry-hint').textContent).toMatch(/worker profile/i)
+    expect(screen.queryByTestId('source-table-row-reuters')).toBeNull()
+    fireEvent.click(screen.getByTestId('sources-tab-profiles'))
     expect(screen.getByTestId('scraper-inventory-row-alpaca-news')).toBeTruthy()
     expect(screen.getByTestId('scraper-inventory-row-reuters')).toBeTruthy()
-    expect(screen.queryByTestId('source-table-row-reuters')).toBeNull()
-    expect(screen.getByTestId('source-managed-by-alpaca-news').textContent).toBe('NIP')
     expect(screen.getByTestId('scraper-inventory-row-alpaca-news').textContent).toContain('seeded')
     expect(screen.getByTestId('scraper-inventory-row-alpaca-news').textContent).toContain('recorded')
     expect(screen.getByTestId('scraper-inventory-row-alpaca-news').textContent).toContain('not required')
-    expect(screen.getByTestId('source-prefill-entry-hint').textContent).toMatch(/worker profile/i)
     expect(screen.getByTestId('worker-profile-eligibility').textContent).toContain('1 of 3 profiles are enabled')
   })
 
   it('loads and saves the complete profile JSON for a podcast separately from NIP source CRUD', async () => {
     await renderView()
+    fireEvent.click(screen.getByTestId('sources-tab-profiles'))
     fireEvent.click(screen.getByTestId('scraper-inventory-row-fina-site-a').querySelector('button')!)
     expect(await screen.findByRole('dialog', { name: 'Edit scraper profile fina-site-a' })).toBeTruthy()
     expect(scraperApiMock.scrapeSiteProfile).toHaveBeenCalledWith('fina-site-a')
@@ -218,6 +233,7 @@ describe('SourcesView (NIP authority)', () => {
   it('offers create and archive operations for every site kind', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     await renderView()
+    fireEvent.click(screen.getByTestId('sources-tab-profiles'))
     fireEvent.click(screen.getByTestId('scraper-profile-create'))
     expect(screen.getByTestId('scraper-profile-json')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Validate and create' }))
@@ -231,6 +247,7 @@ describe('SourcesView (NIP authority)', () => {
 
   it('accepts complete SiteConfig YAML when creating a worker profile', async () => {
     await renderView()
+    fireEvent.click(screen.getByTestId('sources-tab-profiles'))
     fireEvent.click(screen.getByTestId('scraper-profile-create'))
     fireEvent.change(screen.getByTestId('scraper-profile-json'), { target: { value: [
       'id: yaml-site',
@@ -253,6 +270,7 @@ describe('SourcesView (NIP authority)', () => {
 
   it('lists disabled inventory without implying it is a source or probeable', async () => {
     await renderView(siteInventory)
+    fireEvent.click(screen.getByTestId('sources-tab-profiles'))
     expect(screen.getByTestId('scraper-inventory-enabled-reuters').textContent).toBe('disabled')
     expect(screen.getByTestId('scraper-inventory-row-reuters').textContent).toContain('not seeded')
     expect(screen.getByTestId('scraper-inventory-row-reuters').textContent).toContain('missing')
@@ -261,6 +279,7 @@ describe('SourcesView (NIP authority)', () => {
 
   it('handles a legacy response with no YAML inventory', async () => {
     await renderView([], false)
+    fireEvent.click(screen.getByTestId('sources-tab-profiles'))
     expect(screen.getByTestId('scraper-inventory-fallback').textContent).toContain('showing bundled module templates')
     expect(screen.getByTestId('scraper-inventory-row-toptradersunplugged')).toBeTruthy()
   })

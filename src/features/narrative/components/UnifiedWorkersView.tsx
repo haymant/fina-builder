@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '../../../components/ui/button'
 import { scraperApi, type FinaJob, type FinaWorker } from '../scraperApi'
 import { BUNDLED_SITE_INVENTORY, bundledSiteProfileJson } from '../bundledSiteInventory'
+import { matchesAllFilterWords, searchText } from '../filtering'
 import type { ScraperSiteInventory } from '../scraperTypes'
 
 type Worker = FinaWorker
@@ -28,7 +29,7 @@ function profileLabel(profile: Profile): string {
   return `${String(config.name ?? profile.source_id)} · ${profile.source_id}`
 }
 
-export function UnifiedWorkersView({ onOpenEvent, siteInventory = [] }: { onOpenEvent: (eventId: string) => void; siteInventory?: ScraperSiteInventory[] }) {
+export function UnifiedWorkersView({ onOpenEvent, siteInventory = [], filter = '', onWorkerCountChange }: { onOpenEvent: (eventId: string) => void; siteInventory?: ScraperSiteInventory[]; filter?: string; onWorkerCountChange?: (count: number) => void }) {
   // The parent may pass a freshly allocated [] during unrelated renders.
   // Depend on the inventory's content so that this does not restart API loads.
   const inventorySignature = JSON.stringify(siteInventory)
@@ -71,6 +72,7 @@ export function UnifiedWorkersView({ onOpenEvent, siteInventory = [] }: { onOpen
         scraperApi.listJobs(),
       ])
       setWorkers(workerPage.items)
+      onWorkerCountChange?.(workerPage.items.length)
       setJobs(jobPage.items)
       if (!preserveMessage) setMessage('')
       refreshDelayMs.current = 15_000
@@ -80,7 +82,7 @@ export function UnifiedWorkersView({ onOpenEvent, siteInventory = [] }: { onOpen
       refreshDelayMs.current = Math.min(60_000, Math.max(15_000, refreshDelayMs.current * 2))
       return false
     }
-  }, [inventorySignature])
+  }, [inventorySignature, onWorkerCountChange])
   useEffect(() => {
     // Refresh scheduled jobs without flooding Vite's proxy log when the local
     // backend is down. Failed requests back off to one retry per minute.
@@ -176,6 +178,13 @@ export function UnifiedWorkersView({ onOpenEvent, siteInventory = [] }: { onOpen
     finally { setBusy(false) }
   }
   const workerJobs = (id: string) => jobs.filter((job) => job.worker_id === id)
+  const matchingWorkerJobs = (id: string) => workerJobs(id).filter((job) => matchesAllFilterWords(searchText(JSON.stringify(job)), filter))
+  const visibleWorkers = workers.filter((worker) => matchesAllFilterWords(searchText(
+    worker.worker_id, worker.display_name, worker.enabled, worker.source_ids.join(' '), worker.max_items_per_source,
+    worker.schedule.kind, worker.schedule.timezone, worker.schedule.interval_minutes, worker.schedule.cron_expression,
+    JSON.stringify(workerJobs(worker.worker_id)),
+  ), filter))
+  const visibleProfiles = profiles.filter((profile) => matchesAllFilterWords(searchText(profile.source_id, profile.enabled, profileLabel(profile), JSON.stringify(profile.profile)), filter))
   const stateLabel = (state: string) => state.replaceAll('_', ' ')
   const outcomeSummary = (item: Job['items'][number]) => {
     const outcome = item.outcome
@@ -205,17 +214,17 @@ export function UnifiedWorkersView({ onOpenEvent, siteInventory = [] }: { onOpen
       {scheduleKind === 'interval' ? <label className="block text-xs">Interval minutes<input className="narrative-input mt-1 w-full" aria-label="Interval minutes" type="number" min="1" max="1440" value={interval} onChange={(event) => setInterval(event.target.value)} /></label> : null}
       <label className="block text-xs">Timezone<input className="narrative-input mt-1 w-full" aria-label="Timezone" value={timezone} onChange={(event) => setTimezone(event.target.value)} /></label>
       <label className="block text-xs">Max items per source<input className="narrative-input mt-1 w-full" aria-label="Max items per source" type="number" min="1" max="50" value={maxItems} onChange={(event) => setMaxItems(event.target.value)} /></label>
-      <fieldset className="space-y-1"><legend className="text-xs">Enabled source profiles</legend>{profiles.length ? profiles.map((profile) => <label key={profile.source_id} className="flex items-center gap-2 text-xs"><input type="checkbox" data-testid={`worker-source-${profile.source_id}`} checked={sourceIds.includes(profile.source_id)} onChange={(event) => setSourceIds((current) => event.target.checked ? [...current, profile.source_id] : current.filter((id) => id !== profile.source_id))} /><span>{profileLabel(profile)}</span></label>) : <p className="text-[10px] text-muted" data-testid="worker-profiles-empty">No enabled profiles are available in the canonical catalog or bundled site templates.</p>}</fieldset>
+      <fieldset className="space-y-1"><legend className="text-xs">Enabled source profiles</legend>{visibleProfiles.length ? visibleProfiles.map((profile) => <label key={profile.source_id} className="flex items-center gap-2 text-xs"><input type="checkbox" data-testid={`worker-source-${profile.source_id}`} checked={sourceIds.includes(profile.source_id)} onChange={(event) => setSourceIds((current) => event.target.checked ? [...current, profile.source_id] : current.filter((id) => id !== profile.source_id))} /><span>{profileLabel(profile)}</span></label>) : <p className="text-[10px] text-muted" data-testid="worker-profiles-empty">No enabled profiles are available in the canonical catalog or bundled site templates.</p>}</fieldset>
       <div className="flex gap-2"><Button size="sm" disabled={busy || !workerId.trim() || !displayName.trim() || sourceIds.length === 0 || !Number(maxItems)} onClick={() => void save()}>{editing ? 'Save changes' : 'Create worker'}</Button><Button size="sm" variant="ghost" onClick={() => setShowForm(false)}>Cancel</Button></div>
     </div>}
-    {workers.length ? <div className="space-y-3">{workers.map((worker) => {
-      const relatedJobs = workerJobs(worker.worker_id)
+    {visibleWorkers.length ? <div className="space-y-3">{visibleWorkers.map((worker) => {
+      const relatedJobs = matchingWorkerJobs(worker.worker_id)
       return <article key={worker.worker_id} className="evidence-card space-y-2" data-testid={`worker-row-${worker.worker_id}`}>
         <div className="flex flex-wrap items-center gap-2 text-[10px] text-muted"><label>Backfill since <input type="datetime-local" value={backfillSince} onChange={(event) => setBackfillSince(event.target.value)} /></label><label>as of <input type="datetime-local" value={backfillAsOf} onChange={(event) => setBackfillAsOf(event.target.value)} /></label><span>SEC historical submissions are used when the range is older than the recent block.</span></div>
         <div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="text-sm font-semibold text-main">{worker.display_name}</h3><p className="text-[10px] text-muted">{worker.worker_id} · {worker.enabled ? 'enabled' : 'disabled'} · {worker.source_ids.length} sites · top {worker.max_items_per_source} · {worker.schedule.kind}{worker.schedule.cron_expression ? ` ${worker.schedule.cron_expression}` : ''}</p></div><div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" data-testid="worker-edit" disabled={busy} onClick={() => beginEdit(worker)}>Edit</Button><Button size="sm" variant="outline" data-testid="worker-run-now" disabled={busy || !worker.enabled} onClick={() => void runNow(worker)}>Run now</Button><Button size="sm" variant="outline" data-testid="worker-backfill" disabled={busy || !worker.enabled || !backfillSince} onClick={() => void runBackfill(worker)}>Backfill EDGAR</Button><Button size="sm" variant="ghost" data-testid="worker-delete" disabled={busy} onClick={() => setPendingDelete(worker)}>Delete</Button></div></div>
          {relatedJobs.map((job) => <section key={job.job_id} className="border-t pt-2 text-xs" data-testid={`worker-job-${worker.worker_id}-${job.trigger_kind === 'scheduled' ? 'scheduled' : 'manual'}`}><div className="flex items-center gap-2"><strong>{job.trigger_kind === 'scheduled' ? 'Scheduled run' : 'Manual run'}</strong><span>{stateLabel(job.state)}</span>{job.error_code && <span>{job.error_code}</span>}</div>{job.items.length ? <div className="mt-1 space-y-1" data-testid={`worker-job-sites-${worker.worker_id}`}><p>{Object.entries(job.items.reduce<Record<string, number>>((counts, item) => { counts[item.state] = (counts[item.state] ?? 0) + 1; return counts }, {})).map(([state, count]) => `${count} ${stateLabel(state)}`).join(' · ')}</p>{job.items.map((item) => <div className="flex flex-wrap items-center gap-2" key={`${job.job_id}:${item.source_id}`}><span>{item.source_id}</span><span>{stateLabel(item.state)}</span>{outcomeSummary(item) ? <span data-testid={`worker-outcome-${worker.worker_id}-${item.source_id}`}>{outcomeSummary(item)}</span> : null}{item.error_code ? <span>{item.error_code}</span> : null}{authorizationDiagnostic(item) ? <span data-testid={`worker-authorization-${worker.worker_id}-${item.source_id}`}>{authorizationDiagnostic(item)}</span> : null}{item.safe_error_message ? <span>{item.safe_error_message}</span> : null}{item.event_id ? <button type="button" className="underline" data-testid={`worker-event-${worker.worker_id}-${item.source_id}`} data-event-id={item.event_id} onClick={() => onOpenEvent(item.event_id!)}>Open canonical event</button> : null}</div>)}</div> : null}{job.safe_error_message ? <p className="mt-1 text-amber-700">{job.safe_error_message}</p> : null}</section>)}
       </article>
-    })}</div> : <div className="narrative-empty" data-testid="workers-empty"><p>No workers yet.</p><span>Create a worker to manage selected canonical source profiles, schedules and acquisition jobs.</span></div>}
+    })}</div> : <div className="narrative-empty" data-testid="workers-empty"><p>{workers.length ? 'No workers match this search.' : 'No workers yet.'}</p><span>{workers.length ? 'Try different words or clear the shared search.' : 'Create a worker to manage selected canonical source profiles, schedules and acquisition jobs.'}</span></div>}
     {pendingDelete && <div role="dialog" aria-modal="true" className="evidence-card flex flex-wrap items-center gap-2"><span>Archive worker {pendingDelete.worker_id}? Jobs, source profiles and retained evidence are preserved.</span><Button size="sm" disabled={busy} data-testid="confirm-delete-worker" onClick={() => void archive()}>Confirm delete</Button><Button size="sm" variant="ghost" onClick={() => setPendingDelete(null)}>Cancel</Button></div>}
     <Button size="sm" variant="outline" data-testid="worker-refresh" onClick={() => void reload()}>Refresh workers and jobs</Button>
   </section>

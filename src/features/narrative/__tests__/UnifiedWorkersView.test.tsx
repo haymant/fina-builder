@@ -25,6 +25,7 @@ describe('UnifiedWorkersView', () => {
   it('adds bundled YAML profiles to partial inventory and creates a worker from TTU', async () => {
     let createdWorker: Record<string, unknown> | null = null
     const calls: Array<{ name: string; args?: unknown }> = []
+    const onWorkerCountChange = vi.fn()
     const callToolMock = vi.fn(async (name: string, args?: unknown) => {
       calls.push({ name, args })
       if (name === 'list_site_profiles') return { status: 'ok', data: [], count: 0 }
@@ -41,7 +42,7 @@ describe('UnifiedWorkersView', () => {
     })
     setScraperTransport({ callTool: callToolMock } as unknown as ScraperTransport)
 
-    render(<UnifiedWorkersView onOpenEvent={vi.fn()} siteInventory={partialInventory} />)
+    render(<UnifiedWorkersView onOpenEvent={vi.fn()} siteInventory={partialInventory} onWorkerCountChange={onWorkerCountChange} />)
     fireEvent.click(screen.getByTestId('worker-create'))
     expect(await screen.findByTestId('worker-source-toptradersunplugged')).toBeInTheDocument()
     expect(screen.getByTestId('worker-source-alpaca-bars')).toBeInTheDocument()
@@ -54,6 +55,7 @@ describe('UnifiedWorkersView', () => {
 
     await waitFor(() => expect(screen.queryByTestId('worker-form')).not.toBeInTheDocument())
     expect(await screen.findByTestId('worker-row-ttu-worker')).toBeInTheDocument()
+    await waitFor(() => expect(onWorkerCountChange).toHaveBeenLastCalledWith(1))
     const createCall = calls.find(({ name }) => name === 'workers__create')
     expect(createCall).toBeDefined()
     expect((createCall?.args as { worker: { source_ids: string[] } }).worker.source_ids).toEqual(['toptradersunplugged'])
@@ -92,6 +94,26 @@ describe('UnifiedWorkersView', () => {
     await waitFor(() => expect(screen.queryByTestId('worker-form')).not.toBeInTheDocument())
     expect(calls.findIndex(({ name }) => name === 'save_site_profile')).toBeLessThan(calls.findIndex(({ name }) => name === 'workers__create'))
     expect((calls.find(({ name }) => name === 'save_site_profile')?.args as Record<string, unknown>)).not.toHaveProperty('expected_revision')
+  })
+
+  it('filters worker records when every shared-search word matches', async () => {
+    const worker = {
+      worker_id: 'sec-edgar-worker', display_name: 'SEC filings worker', enabled: true,
+      schedule: { kind: 'manual' as const, timezone: 'UTC', interval_minutes: null, cron_expression: null },
+      source_ids: ['sec-edgar'], max_items_per_source: 10, per_source_overrides: {}, revision: 'rev-1', archived_at: null,
+    }
+    const callToolMock = vi.fn(async (name: string) => {
+      if (name === 'list_site_profiles') return { status: 'ok', data: [], count: 0 }
+      if (name === 'jobs__list') return { data: { items: [], next_cursor: null }, meta: {} }
+      if (name === 'workers__list') return { data: { items: [worker], next_cursor: null }, meta: {} }
+      throw new Error(`Unexpected scraper tool ${name}`)
+    })
+    setScraperTransport({ callTool: callToolMock } as unknown as ScraperTransport)
+    const view = render(<UnifiedWorkersView onOpenEvent={vi.fn()} siteInventory={partialInventory} filter="sec filings" />)
+    expect(await screen.findByTestId('worker-row-sec-edgar-worker')).toBeInTheDocument()
+    view.rerender(<UnifiedWorkersView onOpenEvent={vi.fn()} siteInventory={partialInventory} filter="sec missing" />)
+    await waitFor(() => expect(screen.queryByTestId('worker-row-sec-edgar-worker')).not.toBeInTheDocument())
+    expect(screen.getByTestId('workers-empty').textContent).toContain('No workers match this search')
   })
 
   it('keeps the form open and explains how to start the backend when create cannot reach it', async () => {
