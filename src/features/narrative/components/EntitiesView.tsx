@@ -41,7 +41,13 @@ export function EntitiesView({ asOf, initialEntity, filter = '', onNipEntityCoun
   const [mappings, setMappings] = useState<NipEntityInstrumentMapping[]>([])
   const [mappingError, setMappingError] = useState<string | null>(null)
   const [mappingHistory, setMappingHistory] = useState(false)
-  const [entityTab, setEntityTab] = useState<'mentions' | 'mappings' | 'detail'>('mentions')
+  const [entityTab, setEntityTab] = useState<'snapshots' | 'nip-mentions' | 'mentions' | 'mappings' | 'detail'>('snapshots')
+  const [nipEntityCounts, setNipEntityCounts] = useState({ canonicalEntities: 0, unresolvedMentions: 0 })
+
+  const handleNipEntityCountsChange = useCallback((counts: { canonicalEntities: number; unresolvedMentions: number }) => {
+    setNipEntityCounts(counts)
+    onNipEntityCountsChange?.(counts)
+  }, [onNipEntityCountsChange])
 
   const load = useCallback(async () => {
     if (!asOf) {
@@ -127,8 +133,9 @@ export function EntitiesView({ asOf, initialEntity, filter = '', onNipEntityCoun
   return (
     <div className="space-y-3" data-testid="entities-view">
       <div className="narrative-subtabs" role="tablist" aria-label="Entity sections">
-        {([['mentions', `Entity mentions · ${entities.length}`], ['mappings', `NIP mappings · ${mappings.length}`], ['detail', selected ? `Entity detail · ${selected.entity_text ?? selected.entity}` : 'Entity detail']] as const).map(([tab, label]) => <button type="button" role="tab" aria-selected={entityTab === tab} className={entityTab === tab ? 'is-active' : ''} onClick={() => setEntityTab(tab)} key={tab} data-testid={`entities-tab-${tab}`} title={tab === 'mentions' ? `${entities.length} fina-scraper entity rows in the 24h window` : tab === 'mappings' ? `${mappings.length} NIP instrument mappings; canonical entity review is in this section` : `${detail?.claims.length ?? 0} claims loaded for the selected entity`}>{label}</button>)}
+        {([['snapshots', `NIP feature snapshots · ${nipEntityCounts.canonicalEntities}`], ['nip-mentions', `NIP entity review · ${nipEntityCounts.unresolvedMentions}`], ['mentions', `Entity mentions · ${entities.length}`], ['mappings', `NIP mappings · ${mappings.length}`], ['detail', selected ? `Entity detail · ${selected.entity_text ?? selected.entity}` : 'Entity detail']] as const).map(([tab, label]) => <button type="button" role="tab" aria-selected={entityTab === tab} className={entityTab === tab ? 'is-active' : ''} onClick={() => setEntityTab(tab)} key={tab} data-testid={`entities-tab-${tab}`} title={tab === 'snapshots' ? `${nipEntityCounts.canonicalEntities} canonical NIP entities available in the feature snapshots tab` : tab === 'nip-mentions' ? `${nipEntityCounts.unresolvedMentions} unresolved NIP entity mentions for human review` : tab === 'mentions' ? `${entities.length} fina-scraper entity rows in the 24h window` : tab === 'mappings' ? `${mappings.length} NIP instrument mapping decisions` : `${detail?.claims.length ?? 0} claims loaded for the selected scraper entity`}>{label}</button>)}
       </div>
+      <NipEntityPipeline onCountsChange={handleNipEntityCountsChange} section={entityTab === 'snapshots' ? 'snapshots' : entityTab === 'nip-mentions' ? 'mentions' : 'hidden'} />
       {entityTab === 'mentions' ? <PanelCard title="Entities" subtitle={`Per-entity mentions, sentiment and tiers · 24h window ending at as_of ${asOf ?? 'not set'}`} collapsible={false} bodyClassName="narrative-card-body" actions={<Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>{loading ? 'Loading…' : 'Refresh'}</Button>}>
         {error ? <div className="narrative-empty" data-testid="entities-empty"><p>{error}</p><span>Restart desktop with <code>node scripts/fina.mjs desktop</code>, or run <code>npm run mcp:http:fina-scraper</code> in browser mode, then refresh.</span></div>
         : loading && !entities.length ? <p className="mt-2 text-[11px] text-muted">Loading entities…</p>
@@ -157,7 +164,6 @@ export function EntitiesView({ asOf, initialEntity, filter = '', onNipEntityCoun
         ) : <div className="narrative-empty" data-testid="entities-no-rows"><p>No fina-scraper entity rows in the last 24h at this as_of.</p><span>This view reads the fina-scraper lake, not the NIP claim ledger. Run the configured fina-scraper source profile for this source, then refresh; remote LLM consent is not required for the lake’s deterministic entity extraction.</span></div>}
       </PanelCard> : null}
       {entityTab === 'mappings' ? <>
-      <NipEntityPipeline onCountsChange={onNipEntityCountsChange} />
       <PanelCard title="NIP entity → TAC security mapping" subtitle="Canonical NIP crosswalk · separate from fina-scraper entity aggregation and from narrative feature exports" collapsible={false} bodyClassName="narrative-card-body" actions={<div className="flex gap-2"><Button variant="outline" size="sm" onClick={() => setMappingHistory((value) => !value)}>{mappingHistory ? 'Current revisions' : 'Show history'}</Button><Button variant="outline" size="sm" onClick={() => void loadMappings()}>Refresh</Button></div>}>
         <p className="mb-2 text-[10px] text-muted">Only an explicit reviewed decision with a TAC symbol-master boundary can become eligible. Surface names, canonical hints and ticker hints are never used to guess a mapping. This queue is point-in-time at <code>{asOf ?? 'now'}</code>.</p>
         {mappingError ? <div className="narrative-empty" data-testid="nip-mapping-error"><p>{mappingError}</p><span>Mappings remain fail-closed until the canonical NIP sidecar is available.</span></div>

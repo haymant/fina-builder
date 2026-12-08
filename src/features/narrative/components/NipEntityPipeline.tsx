@@ -5,8 +5,9 @@ import { narrativeApi } from '../api'
 import type { NipCanonicalEntity, NipEntityMention, NipFeatureSnapshot } from '../types'
 
 const entityKinds = ['company', 'security', 'person', 'product', 'theme', 'index', 'other']
+type PipelineSection = 'all' | 'mentions' | 'snapshots' | 'hidden'
 
-export function NipEntityPipeline({ onCountsChange }: { onCountsChange?: (counts: { canonicalEntities: number; unresolvedMentions: number }) => void }) {
+export function NipEntityPipeline({ onCountsChange, section = 'all' }: { onCountsChange?: (counts: { canonicalEntities: number; unresolvedMentions: number }) => void; section?: PipelineSection }) {
   const [mentions, setMentions] = useState<NipEntityMention[]>([])
   const [entities, setEntities] = useState<NipCanonicalEntity[]>([])
   const [selectedEntity, setSelectedEntity] = useState('')
@@ -107,8 +108,10 @@ export function NipEntityPipeline({ onCountsChange }: { onCountsChange?: (counts
     }
   }
 
+  if (section === 'hidden') return null
+
   return <div className="space-y-3" data-testid="nip-entity-pipeline">
-    <PanelCard title="Canonical NIP entity mentions" subtitle="Worker and LLM candidates → human resolution → NIP feature snapshots" collapsible={false} bodyClassName="narrative-card-body" actions={<Button size="sm" variant="outline" onClick={() => void reload()} disabled={loading}>{loading ? 'Loading…' : 'Refresh candidates'}</Button>}>
+    {section !== 'snapshots' ? <PanelCard title="Canonical NIP entity mentions" subtitle="Worker and LLM candidates → human resolution → NIP feature snapshots" collapsible={false} bodyClassName="narrative-card-body" actions={<Button size="sm" variant="outline" onClick={() => void reload()} disabled={loading}>{loading ? 'Loading…' : 'Refresh candidates'}</Button>}>
       <p className="mb-3 text-[10px] text-muted">Yahoo RSS acquisition alone does not create canonical entities. The combined claims + entities extraction adds evidence-linked company/security candidates to this review queue. Model ticker/name hints are suggestions only, never symbol mappings; inspect the quoted retained event before resolving or rejecting.</p>
       <div className="mb-3 grid gap-2 sm:grid-cols-2">
         <label className="text-[10px]">Reviewer<input className="narrative-input mt-1 w-full" value={reviewer} onChange={(event) => setReviewer(event.target.value)} /></label>
@@ -133,9 +136,10 @@ export function NipEntityPipeline({ onCountsChange }: { onCountsChange?: (counts
           <div className="mt-2 flex gap-2"><Button size="sm" disabled={busyId === mention.mention_id} onClick={() => void review(mention, 'resolve')}>{busyId === mention.mention_id ? 'Saving…' : 'Resolve mention'}</Button><Button size="sm" variant="outline" disabled={busyId === mention.mention_id} onClick={() => void review(mention, 'reject')}>Reject mention</Button></div>
         </article>
       })}</div> : <p className="text-[10px] text-muted">{loading ? 'Loading canonical mentions…' : 'No unresolved NIP mentions were returned. Either all imported mentions are already resolved, or the RSS article produced none. Tier-0 is gazetteer-based: it only emits a candidate when a configured company/entity name or ticker appears in the acquired text; an event can be retained without any entity mention.'}</p>}
-    </PanelCard>
+    </PanelCard> : null}
 
-    <PanelCard title="NIP feature snapshots" subtitle="Canonical point-in-time entity features · separate from the fina-scraper per-symbol feature vector" collapsible={false} bodyClassName="narrative-card-body">
+    {section !== 'mentions' ? <>
+    <PanelCard title="NIP feature snapshots" subtitle="Canonical point-in-time entity features · separate from the fina-scraper per-symbol feature vector" collapsible={false} bodyClassName="narrative-card-body" data-testid="nip-feature-snapshots-card">
       <div className="flex flex-wrap items-end gap-2"><label className="min-w-64 flex-1 text-[10px]">Resolved canonical entity<select className="narrative-input mt-1 w-full" value={selectedEntity} onChange={(event) => setSelectedEntity(event.target.value)}><option value="">Select an entity</option>{entities.map((entity) => <option key={entity.entity_id} value={entity.entity_id}>{entity.display_name} · {entity.entity_id}</option>)}</select></label><Button size="sm" disabled={!selectedEntity} onClick={() => void computeSnapshot()}>Compute 24h snapshot</Button></div>
       <p className="mt-2 text-[10px] text-muted">Snapshots include only NIP-accepted claims linked through an accepted entity resolution as of the snapshot time; an empty/insufficient snapshot is expected until those reviews exist.</p>
       {snapshots.length ? <div className="mt-2 space-y-2">{snapshots.map((snapshot) => <article className="evidence-card" key={snapshot.feature_run_id} data-testid={`nip-snapshot-${snapshot.feature_run_id}`}><p className="text-xs font-semibold">{snapshot.feature_run_id} · {snapshot.claim_count} claims · {snapshot.source_count} sources</p><p className="mt-1 text-[10px] text-muted">Window {snapshot.window_start} → {snapshot.window_end} · as_of {snapshot.as_of} · input hash {snapshot.input_hash}</p><ul className="mt-1 grid gap-1 sm:grid-cols-2">{snapshot.features.map((feature) => <li key={`${feature.feature_key}-${feature.definition_version}`} className="text-[10px]">{feature.feature_key}: {feature.value_numeric ?? '—'} ({feature.availability}, n={feature.sample_count})</li>)}</ul></article>)}</div> : <p className="mt-2 text-[10px] text-muted">No snapshots for this entity yet.</p>}
@@ -145,5 +149,6 @@ export function NipEntityPipeline({ onCountsChange }: { onCountsChange?: (counts
       <p className="text-[11px] text-main">The existing fina-scraper export writes NIP-owned staging Parquet and a lineage manifest; its MCP contract explicitly does not write the TAC lake. The current R&amp;D frontend/API exposes no NIP import operation, so computing a snapshot here does not make it selectable in R&amp;D experiments.</p>
       <p className="mt-2 text-[10px] text-muted">A safe bridge still needs an agreed R&amp;D feature schema and ingestion contract, point-in-time trading-calendar inputs, and an explicit import/provenance path. Until then, these snapshots remain NIP-native.</p>
     </PanelCard>
+    </> : null}
   </div>
 }
