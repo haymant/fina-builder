@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { PanelCard } from '../../shared/components/PanelCard'
 import type { NipClaim, NipEvent } from '../types'
 import { reviewStatusLabel, tierLabel } from '../thesisGates'
+import { matchesAllFilterWords, searchText } from '../filtering'
 
 function formatDate(value: string | null | undefined): string {
   if (!value) return '—'
@@ -53,9 +54,8 @@ export function TimelineView({
   }, [claims])
 
   const ordered = useMemo(() => {
-    const needle = subjectFilter.trim().toLowerCase()
     return [...events]
-      .filter((event) => !needle || [event.source_id, event.source_native_id ?? '', event.content_text ?? ''].join(' ').toLowerCase().includes(needle))
+      .filter((event) => matchesAllFilterWords(searchText(event.source_id, event.source_native_id, event.event_id, event.content_text), subjectFilter))
       .sort((a, b) => eventTime(b).localeCompare(eventTime(a)))
   }, [events, subjectFilter])
 

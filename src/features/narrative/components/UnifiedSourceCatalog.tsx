@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Button } from '../../../components/ui/button'
 import { scraperApi } from '../scraperApi'
+import { matchesAllFilterWords, searchText } from '../filtering'
 
 type ProfileRecord = { source_id: string; site_kind: string; profile_schema_version: number; revision: string; enabled: boolean; archived_at: string | null; profile: Record<string, unknown> }
 const blankProfile = () => ({ id: 'toptradersunplugged', name: 'Top Traders Unplugged', kind: 'podcast', base_url: 'http://127.0.0.1:18795', enabled: true, full_text: true, discovery: { rss: null, sitemap: null, feed_url: 'http://127.0.0.1:18795/fixture/podcast-native-transcript.xml', article_url: null, api_url: null, poll_interval_min: 1 }, politeness: { delay_ms: 0, max_concurrency: 1, respect_robots_txt: false, user_agent: 'fina-unified-playwright-fixture' }, extraction: { strategy_order: ['rss', 'transcript', 'asr'], list_selector: null, title_selector: null, audio_selector: null, transcript_selector: '#player-transcript', transcript_url_pattern: null, drop_selectors: ['script', 'style'], keep_links: true }, asr: { enabled: true, model: 'base.en', language: 'en', initial_prompt: null }, nlp: null, alpaca: null, bars: null, edgar: null })
@@ -81,7 +82,7 @@ export function UnifiedSourceCatalog() {
     try { const result = await api<{ archived: number }>('/api/v1/sources:bulk-archive', { method: 'POST', body: JSON.stringify({ source_ids: selectedIds, confirm: true }) }); setBulkResult(`${result.archived} archived`); setSelectedIds([]); setConfirmBulkArchive(false); await reload() }
     catch (e) { setMessage(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
   }
-  const filtered = rows.filter((row) => (showArchived || !row.archived_at) && `${row.source_id} ${String(row.profile.name ?? '')}`.toLowerCase().includes(search.toLowerCase()))
+  const filtered = rows.filter((row) => (showArchived || !row.archived_at) && matchesAllFilterWords(searchText(row.source_id, row.profile.name, row.profile.kind, row.site_kind), search))
   const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize))
   const visible = filtered.slice((page - 1) * pageSize, page * pageSize)
   const selectedOnPage = visible.length > 0 && visible.every((row) => selectedIds.includes(row.source_id))

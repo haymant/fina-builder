@@ -7,6 +7,7 @@ import { narrativeRepository } from '../repository'
 import type { NipEntityInstrumentMapping } from '../types'
 import type { ScraperEntityRow, SymbolFeatures } from '../scraperTypes'
 import { formatNumber, reviewStatusLabel, tierLabel } from '../thesisGates'
+import { matchesAllFilterWords, searchText } from '../filtering'
 
 const scraperApi = narrativeRepository.scraper
 
@@ -40,6 +41,7 @@ export function EntitiesView({ asOf, initialEntity }: { asOf: string | null; ini
   const [mappings, setMappings] = useState<NipEntityInstrumentMapping[]>([])
   const [mappingError, setMappingError] = useState<string | null>(null)
   const [mappingHistory, setMappingHistory] = useState(false)
+  const [textFilter, setTextFilter] = useState('')
 
   const load = useCallback(async () => {
     if (!asOf) {
@@ -108,6 +110,14 @@ export function EntitiesView({ asOf, initialEntity }: { asOf: string | null; ini
   }, [selectedId, entities, loadDetail])
 
   const selected = entities.find((entity) => entity.entity === selectedId) ?? null
+  const visibleEntities = entities.filter((entity) => matchesAllFilterWords(searchText(
+    entity.entity,
+    entity.entity_text,
+    entity.entity_type,
+    (entity.tickers ?? []).join(' '),
+    entity.extraction_tiers.join(' '),
+    entity.review_statuses.join(' '),
+  ), textFilter))
 
   return (
     <div className="space-y-3" data-testid="entities-view">
@@ -116,10 +126,11 @@ export function EntitiesView({ asOf, initialEntity }: { asOf: string | null; ini
         : loading && !entities.length ? <p className="mt-2 text-[11px] text-muted">Loading entities…</p>
         : entities.length ? (
           <div className="overflow-x-auto">
+            <label className="mb-2 flex items-center gap-2 text-[11px] text-muted">Filter entities <input type="search" aria-label="Filter entities" placeholder="Name, ticker, type, or status…" value={textFilter} onChange={(event) => setTextFilter(event.target.value)} data-testid="entities-filter" className="min-w-0 flex-1" /></label>
             <table className="narrative-table" data-testid="entities-table">
               <thead><tr><th>Entity</th><th>FIBO id</th><th>Tickers</th><th>Type</th><th>24h mentions</th><th>Mean sentiment</th><th>Tiers present</th><th>Review statuses</th><th>First / last seen</th></tr></thead>
               <tbody>
-                {[...entities].sort((a, b) => b.mentions - a.mentions).map((entity) => (
+                {[...visibleEntities].sort((a, b) => b.mentions - a.mentions).map((entity) => (
                   <tr key={entity.entity} data-testid={`entity-row-${entity.entity}`} onClick={() => setSelectedId(entity.entity)} className={selectedId === entity.entity ? 'is-selected cursor-pointer' : 'cursor-pointer'}>
                     <td><strong className="text-xs text-main">{entity.entity_text ?? entity.entity}</strong></td>
                     <td>{entity.entity}</td>
@@ -134,6 +145,7 @@ export function EntitiesView({ asOf, initialEntity }: { asOf: string | null; ini
                 ))}
               </tbody>
             </table>
+            {!visibleEntities.length ? <p className="mt-2 text-[11px] text-muted">No entities match this filter.</p> : null}
           </div>
         ) : <div className="narrative-empty" data-testid="entities-no-rows"><p>No fina-scraper entity rows in the last 24h at this as_of.</p><span>This view reads the fina-scraper lake, not the NIP claim ledger. Run the configured fina-scraper source profile for this source, then refresh; remote LLM consent is not required for the lake’s deterministic entity extraction.</span></div>}
       </PanelCard>

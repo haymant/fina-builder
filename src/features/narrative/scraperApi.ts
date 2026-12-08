@@ -53,6 +53,8 @@ export interface FinaJobItem {
   source_id: string
   state: string
   event_id: string | null
+  /** Serialized by the worker API as an object in the job item payload. */
+  outcome?: { acquired?: number; event_written?: boolean; [key: string]: unknown }
   safe_error_message?: string | null
   error_code?: string | null
 }
@@ -304,11 +306,13 @@ export const scraperApi = {
     }),
   archiveWorker: (args: { workerId: string; expectedRevision: string; confirm: boolean }) =>
     callData<FinaWorker>('workers__delete', { worker_id: args.workerId, expected_revision: args.expectedRevision, confirm: args.confirm }),
-  runWorkerNow: (args: { workerId: string; expectedRevision: string; idempotencyKey: string }) =>
+  runWorkerNow: (args: { workerId: string; expectedRevision: string; idempotencyKey: string; asOf?: string; since?: string }) =>
     callData<Record<string, unknown>>('workers__run_now', {
       worker_id: args.workerId,
       expected_revision: args.expectedRevision,
       idempotency_key: args.idempotencyKey,
+      ...(args.asOf ? { as_of: args.asOf } : {}),
+      ...(args.since ? { since: args.since } : {}),
     }),
   createResearchExperiment: (args: Record<string, unknown>) =>
     call<Record<string, unknown>>('create_research_experiment', args),

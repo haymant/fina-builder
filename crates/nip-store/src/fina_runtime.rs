@@ -327,6 +327,32 @@ impl Store {
         idempotency_key: &str,
         now: DateTime<Utc>,
     ) -> Result<FinaJob, StoreError> {
+        self.queue_fina_worker_job_with_window(
+            worker_id,
+            expected_revision,
+            source_ids,
+            job_id,
+            idempotency_key,
+            None,
+            None,
+            now,
+        )
+    }
+
+    /// Queue a worker job while retaining an explicit acquisition window in
+    /// the durable request. Normal manual/scheduled jobs pass no window and
+    /// keep the executor's ordinary recent-poll behavior.
+    pub fn queue_fina_worker_job_with_window(
+        &mut self,
+        worker_id: &str,
+        expected_revision: Option<&str>,
+        source_ids: &[String],
+        job_id: &str,
+        idempotency_key: &str,
+        as_of: Option<&str>,
+        since: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<FinaJob, StoreError> {
         if !valid_id(job_id)
             || idempotency_key.trim().is_empty()
             || idempotency_key.len() > 256
@@ -340,6 +366,8 @@ impl Store {
             "worker_id": worker_id,
             "expected_revision": expected_revision,
             "source_ids": sources,
+            "as_of": as_of,
+            "since": since,
         }))?;
         if let Some((existing_id, existing_request)) = self
             .connection

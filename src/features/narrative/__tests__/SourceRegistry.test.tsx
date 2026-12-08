@@ -15,6 +15,13 @@ vi.mock('../api', () => ({
   },
 }))
 
+vi.mock('../scraperApi', () => ({
+  scraperApi: {
+    createCanonicalSiteProfile: vi.fn().mockResolvedValue({ status: 'created', data: {} }),
+    saveCanonicalSiteProfile: vi.fn().mockResolvedValue({ status: 'ok', data: {} }),
+  },
+}))
+
 const api = vi.mocked(narrativeApi, true)
 
 const podcast: NipSource = {
@@ -192,5 +199,36 @@ describe('AddSourceForm', () => {
     }))
     expect(api.bindAcquisitionSource).not.toHaveBeenCalled()
     expect(onSubmitted).toHaveBeenCalled()
+  })
+
+  it('configures one bundled SEC EDGAR entity and creates an api profile after rights confirmation', async () => {
+    api.createSource.mockResolvedValue({ ...meeting, source_id: 'edgar-nvda', kind: 'other' })
+    const { scraperApi } = await import('../scraperApi')
+    render(<AddSourceForm onSubmitted={vi.fn().mockResolvedValue(undefined)} />)
+
+    fireEvent.change(screen.getByTestId('source-kind'), { target: { value: 'other' } })
+    fireEvent.change(screen.getByLabelText('Predefined source profile'), { target: { value: 'edgar' } })
+    expect(screen.getByLabelText('EDGAR ticker')).toHaveValue('NVDA')
+    expect(screen.getByLabelText('EDGAR CIK')).toHaveValue('1045810')
+    expect(screen.getByLabelText('EDGAR API endpoint')).toHaveValue('https://data.sec.gov/submissions/')
+    fireEvent.change(screen.getByLabelText('Rights statement'), { target: { value: 'Approved SEC access and local retention for research.' } })
+    fireEvent.click(screen.getAllByRole('checkbox').at(-1)!)
+    fireEvent.click(screen.getByRole('button', { name: 'Create SEC EDGAR source' }))
+
+    await waitFor(() => expect(api.createSource).toHaveBeenCalledWith(expect.objectContaining({
+      sourceId: 'edgar-nvda', kind: 'other', locator: 'https://data.sec.gov/submissions/', userConfirmedRights: true,
+    })))
+    await waitFor(() => expect(scraperApi.createCanonicalSiteProfile).toHaveBeenCalledTimes(1))
+    const profile = JSON.parse(vi.mocked(scraperApi.createCanonicalSiteProfile).mock.calls[0][0]) as Record<string, any>
+    expect(profile).toMatchObject({ id: 'edgar-nvda', kind: 'api', edgar: { ciks: [{ cik: '0001045810', ticker: 'NVDA' }], forms: ['8-K', '10-Q', '10-K'] } })
+  })
+
+  it('rejects malformed EDGAR CIK before submission', async () => {
+    render(<AddSourceForm onSubmitted={vi.fn().mockResolvedValue(undefined)} />)
+    fireEvent.change(screen.getByTestId('source-kind'), { target: { value: 'other' } })
+    fireEvent.change(screen.getByLabelText('Predefined source profile'), { target: { value: 'edgar' } })
+    fireEvent.change(screen.getByLabelText('EDGAR CIK'), { target: { value: '12' } })
+    expect(screen.getByRole('button', { name: 'Create SEC EDGAR source' })).toBeDisabled()
+    expect(api.createSource).not.toHaveBeenCalled()
   })
 })

@@ -6,6 +6,7 @@ import { PanelCard } from '../../shared/components/PanelCard'
 import type { NipPodcastSubscription, NipEvent, NipSource, NipSourceKind } from '../types'
 import type { ScraperSchedule, ScraperSiteInventory, ScraperStorage } from '../scraperTypes'
 import { narrativeRepository } from '../repository'
+import { matchesAllFilterWords, searchText } from '../filtering'
 import { AddSourceForm, EditSourceForm, KIND_LABELS, kindLabel } from './SourceRegistry'
 import { scraperApi } from '../scraperApi'
 
@@ -258,7 +259,6 @@ export function SourcesView({
   }
 
   const filtered = useMemo(() => {
-    const needle = search.trim().toLowerCase()
     const rows = sources.filter((source) => {
       if (filter === 'active' && source.state !== 'active') return false
       if (filter === 'paused' && source.state !== 'paused') return false
@@ -267,7 +267,7 @@ export function SourcesView({
         const subscription = subscriptionBySource.get(source.source_id)
         if (!subscription?.last_error_code && (subscription?.consecutive_failures ?? 0) === 0) return false
       }
-      if (needle && ![source.display_name, source.locator ?? '', source.topics.join(' ')].join(' ').toLowerCase().includes(needle)) return false
+      if (!matchesAllFilterWords(searchText(source.display_name, source.locator, source.topics.join(' '), source.source_id), search)) return false
       return true
     })
     const byName = (a: NipSource, b: NipSource) => a.display_name.localeCompare(b.display_name)

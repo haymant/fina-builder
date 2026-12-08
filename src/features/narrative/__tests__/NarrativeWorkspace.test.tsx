@@ -75,6 +75,16 @@ describe('ClaimExplorer', () => {
     expect(onSelectClaim).toHaveBeenCalledWith(second)
   })
 
+  it('filters claims by all words across claim and cited event text', () => {
+    const second = { ...claim, claim_id: 'claim-fixture-2', claim_text: 'NVDA guidance improved.', evidence: [{ ...claim.evidence[0], event_id: 'event-fixture-2', quote: 'Company outlook improved.' }] }
+    const other = { ...claim, claim_id: 'claim-fixture-3', claim_text: 'AMD guidance improved.', evidence: [] }
+    render(<ClaimExplorer claims={[claim, second, other]} events={[event, { ...event, event_id: 'event-fixture-2', source_id: 'edgar-nvda' }]} onSelectClaim={vi.fn()} />)
+    fireEvent.change(screen.getByTestId('claim-filter-text'), { target: { value: 'edgar nvda' } })
+    expect(screen.getByTestId('claim-row-claim-fixture-2')).toBeTruthy()
+    expect(screen.queryByTestId('claim-row-claim-fixture-1')).toBeNull()
+    expect(screen.queryByTestId('claim-row-claim-fixture-3')).toBeNull()
+  })
+
   it('shows the canonical event ID and opens cited events that are outside the loaded page', () => {
     const missingEventClaim = { ...claim, evidence: [{ ...claim.evidence[0], event_id: 'event-not-on-current-page' }] }
     const onOpenEvent = vi.fn()
@@ -503,6 +513,16 @@ const availableProvider = {
 }
 
 describe('claim extraction feedback', () => {
+  it('filters the long Event review retained-events list by all words', async () => {
+    stubWorkspaceApi()
+    narrativeApiMock.searchEvents.mockResolvedValue({ events: [event, { ...event, event_id: 'event-edgar-nvda', source_id: 'edgar', source_native_id: 'nvda-filing', content_text: 'NVDA filing retained.' }], next_cursor: null })
+    render(<NarrativeWorkspace />)
+    const filter = await screen.findByTestId('event-review-filter')
+    fireEvent.change(filter, { target: { value: 'edgar nvda' } })
+    expect(screen.getByText('nvda-filing')).toBeTruthy()
+    expect(screen.queryByText('episode-1')).toBeNull()
+  })
+
   it('reports a provider failure next to the action instead of failing silently', async () => {
     stubWorkspaceApi()
     narrativeApiMock.providerStatus.mockResolvedValue(availableProvider)

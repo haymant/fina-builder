@@ -14,6 +14,7 @@ import {
   tierLabel,
   THESIS_PIPELINE,
 } from '../thesisGates'
+import { matchesAllFilterWords, searchText } from '../filtering'
 
 const narrativeApi = narrativeRepository.nip
 const scraperApi = narrativeRepository.scraper
@@ -106,11 +107,10 @@ export function ThesisView({
   const selected = theses.find((thesis) => thesis.thesis_id === selectedId) ?? null
 
   const filtered = useMemo(() => {
-    const needle = symbolFilter.trim().toLowerCase()
     return [...theses]
       .filter((thesis) => (statusFilter === 'all' || thesis.status === statusFilter))
       .filter((thesis) => (basisFilter === 'all' || thesis.thesis_basis === basisFilter))
-      .filter((thesis) => !needle || (thesis.entity_symbol ?? '').toLowerCase().includes(needle) || thesis.title.toLowerCase().includes(needle))
+      .filter((thesis) => matchesAllFilterWords(searchText(thesis.entity_symbol, thesis.title, thesis.thesis_id), symbolFilter))
       .sort((a, b) => b.as_of.localeCompare(a.as_of))
   }, [theses, statusFilter, basisFilter, symbolFilter])
 
