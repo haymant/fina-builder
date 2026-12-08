@@ -2228,6 +2228,7 @@ impl Store {
         let (expected_source_type, expected_source_kind) = match expected_worker_kind {
             "podcast" => ("podcast", "podcast"),
             "rss" => ("other", "web"),
+            "api" | "edgar" => ("other", "other"),
             _ => return Err(StoreError::InvalidAcquisitionPayload),
         };
         if item.source_id.as_str() != expected_source_id
@@ -2238,7 +2239,8 @@ impl Store {
                 && item.content_kind != AcquisitionContentKind::Article)
             || (expected_worker_kind == "podcast"
                 && item.content_kind == AcquisitionContentKind::Article)
-            || item.content_kind == AcquisitionContentKind::Filing
+            || ((expected_worker_kind == "api" || expected_worker_kind == "edgar")
+                && item.content_kind != AcquisitionContentKind::Filing)
             || !item.features.is_empty()
             || batch.completed_at > received_at
             || item.ingested_at > batch.completed_at
@@ -2563,6 +2565,7 @@ impl Store {
         let (expected_source_type, expected_source_kind) = match expected_worker_kind {
             "podcast" => ("podcast", "podcast"),
             "rss" => ("other", "web"),
+            "api" | "edgar" => ("other", "other"),
             _ => return Err(StoreError::InvalidAcquisitionPayload),
         };
         if item.source_id.as_str() != expected_source_id
@@ -2573,7 +2576,8 @@ impl Store {
                 && item.content_kind != AcquisitionContentKind::Article)
             || (expected_worker_kind == "podcast"
                 && item.content_kind == AcquisitionContentKind::Article)
-            || item.content_kind == AcquisitionContentKind::Filing
+            || ((expected_worker_kind == "api" || expected_worker_kind == "edgar")
+                && item.content_kind != AcquisitionContentKind::Filing)
             || !item.features.is_empty()
             || batch.completed_at > received_at
             || item.ingested_at > batch.completed_at
