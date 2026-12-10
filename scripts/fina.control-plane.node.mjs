@@ -13,6 +13,22 @@ import { tauriAppDataDir } from "./lib/local-env.mjs";
 const execFileAsync = promisify(execFile);
 const launcher = join(process.cwd(), "scripts", "fina.mjs");
 
+test("default runtime scripts do not launch or build a parallel nip-engine", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const packageJson = JSON.parse(await readFile(join(process.cwd(), "package.json"), "utf8"));
+  const scripts = packageJson.scripts;
+  assert.equal(scripts["nip:http"], undefined);
+  assert.equal(scripts["mcp:sidecar:nip"], undefined);
+  assert.doesNotMatch(scripts["dev:all"], /\bnip:http\b/);
+  assert.doesNotMatch(scripts["mcp:sidecar:engines"], /mcp:sidecar:nip/);
+  assert.match(scripts["dev:all"], /mcp:http:fina-scraper/);
+  assert.match(scripts["mcp:sidecar:engines"], /mcp:sidecar:fina-scraper/);
+
+  const tauriConfig = JSON.parse(await readFile(join(process.cwd(), "src-tauri", "tauri.conf.json"), "utf8"));
+  assert.ok(tauriConfig.bundle.externalBin.includes("binaries/fina-scraper"));
+  assert.equal(tauriConfig.bundle.externalBin.some((binary) => binary.includes("nip-engine")), false);
+});
+
 function configText(overrides = "") {
   return `
 [project]

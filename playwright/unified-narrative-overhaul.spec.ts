@@ -3,8 +3,8 @@ import { TAG } from './support/tags'
 
 /**
  * Acceptance journey for the unified fina-scraper runtime. The runner starts
- * one disposable host/store plus local TTU-shaped fixtures; the only direct
- * HTTP request in this spec is a read-only runtime readiness check.
+ * one disposable host/store plus local TTU-shaped fixtures; direct HTTP calls
+ * target only the unified runtime's local API for fixture setup and assertions.
  *
  * Stable selector contract is listed in docs/NIP_FINASCRAPER_UNIFICATION_PLAN.md
  * and docs/FINA_UNIFIED_API_MCP_SPEC.md. This test remains opt-in until all
@@ -89,12 +89,29 @@ async function openNarrativeWorkspace(page: import('@playwright/test').Page) {
   await expect(page.getByRole('heading', { name: 'Narrative Intelligence' })).toBeVisible()
 }
 
-async function goToSourcePage(page: import('@playwright/test').Page, target: 1 | 2) {
-  const currentPage = page.getByTestId('source-current-page')
-  const current = Number(await currentPage.getAttribute('data-page'))
-  if (current === target) return
-  await page.getByTestId(target === 1 ? 'source-first-page' : 'source-next-page').click()
-  await expect(currentPage).toHaveAttribute('data-page', String(target))
+async function createCanonicalSource(
+  page: import('@playwright/test').Page,
+  sourceId: string,
+  feedUrl: string,
+  displayName: string,
+  sourceKind: SiteProfile['source_kind'] = 'podcast',
+) {
+  await page.getByTestId('sources-tab-sources').click()
+  await page.getByTestId('add-source-open').click()
+  const form = page.getByTestId('add-source-form')
+  await form.getByLabel('Source kind').selectOption(sourceKind === 'podcast' ? 'podcast' : 'other')
+  await form.getByLabel('Source ID').fill(sourceId)
+  await form.getByLabel(sourceKind === 'podcast' ? 'Show name' : 'Display name').fill(displayName)
+  await form.getByLabel(sourceKind === 'podcast' ? 'Podcast feed URL' : 'Source locator').fill(feedUrl)
+  await form.getByLabel('Poll interval (minutes)').fill('1')
+  await form.getByLabel('Rights statement').fill('Synthetic local fixture for isolated Playwright run; no external rights are asserted.')
+  await form.getByLabel('Topics').fill('unified,e2e')
+  await form.getByLabel('Per-scan limit').fill(String(acquisitionTopK))
+  await form.getByText('I confirm access and retention rights for this source.').click()
+  await form.getByRole('button', { name: /Approve and sync|Register source/ }).click()
+  const row = page.getByTestId(`source-table-row-${sourceId}`)
+  await expect(row).toContainText(displayName)
+  return row
 }
 
 async function createSite(
@@ -102,33 +119,24 @@ async function createSite(
   sourceId: string,
   feedUrl: string,
   sourceKind: SiteProfile['source_kind'],
-  siteKind: 'rss' | 'podcast',
+  _siteKind: 'rss' | 'podcast',
   archiveAfterEdit = true,
 ) {
-  await page.getByTestId('tab-sources').click()
-  await page.getByTestId('source-create').click()
-  const form = page.getByTestId('source-form')
-  const profile = profileFor(sourceId, siteKind === 'podcast' ? 0 : 1, 'single-crud').profile
-  profile.name = 'Single CRUD E2E source'
-  profile.discovery = { ...(profile.discovery as Record<string, unknown>), feed_url: feedUrl }
-  await form.getByLabel('Profile JSON').fill(JSON.stringify(profile, null, 2), { timeout: 5_000 })
-  await form.getByRole('button', { name: 'Validate and create' }).click()
-  const row = page.getByTestId(`source-row-${sourceId}`)
-  await expect(row).toContainText('Single CRUD E2E source')
-  await row.getByTestId('source-edit').click()
-  const edited = { ...profile, name: 'Single CRUD E2E source edited' }
-  await page.getByTestId('source-form').getByLabel('Profile JSON').fill(JSON.stringify(edited, null, 2), { timeout: 5_000 })
-  await page.getByTestId('source-form').getByRole('button', { name: 'Save changes' }).click()
-  await expect(page.getByTestId(`source-row-${sourceId}`)).toContainText('Single CRUD E2E source edited')
-  await expect(page.getByTestId(`source-row-${sourceId}`)).toHaveAttribute('data-revision', /.+/)
+  const row = await createCanonicalSource(page, sourceId, feedUrl, 'Single CRUD E2E source', sourceKind)
+  await row.getByTestId(`source-edit-${sourceId}`).click()
+  const drawer = page.getByTestId('source-drawer')
+  await drawer.getByLabel('Display name').fill('Single CRUD E2E source edited')
+  await drawer.getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByTestId(`source-table-row-${sourceId}`)).toContainText('Single CRUD E2E source edited')
   if (archiveAfterEdit) {
     page.once('dialog', (dialog) => void dialog.accept())
-    await page.getByTestId(`source-row-${sourceId}`).getByTestId('source-archive').click()
-    await expect(page.getByTestId(`source-row-${sourceId}`)).toHaveCount(0)
-    await page.getByTestId('source-show-archived').check()
-    await expect(page.getByTestId(`source-row-${sourceId}`)).toContainText('archived')
+    await page.getByTestId(`source-table-row-${sourceId}`).getByTestId(`source-remove-${sourceId}`).click()
+    await page.getByTestId('sources-filter-removed').click()
+    await expect(page.getByTestId(`source-table-row-${sourceId}`)).toContainText('removed')
+    await page.getByTestId('sources-filter-all').click()
   }
 }
+
 
 test('unified source CRUD, 40-site batch, scheduled acquisition, narrative features, and R&D experiment', {
   tag: [TAG.journey.unifiedOverhaul, TAG.priority.p0, TAG.feature.narrative, TAG.feature.rd],
@@ -159,7 +167,7 @@ test('unified source CRUD, 40-site batch, scheduled acquisition, narrative featu
   await expect(page.getByTestId('unified-runtime-badge')).toContainText('fina-scraper')
   await expect(page.getByTestId('unified-runtime-badge')).toHaveAttribute('data-status', 'ready')
   await page.getByTestId('tab-sources').click()
-  await expect(page.getByTestId('unified-sources-empty')).toBeVisible()
+  await expect(page.getByTestId('sources-empty-state')).toBeVisible()
 
   // Individual create/read/update/archive proves single-record persistence.
   await createSite(page, sourceId, feedUrl, 'podcast', 'podcast', process.env.UNIFIED_SOURCE_CATALOG_ONLY === 'on')
@@ -174,6 +182,14 @@ test('unified source CRUD, 40-site batch, scheduled acquisition, narrative featu
     },
   })
   expect(rightsApproval.ok(), 'explicit fixture rights approval should succeed').toBeTruthy()
+  // The binding route is keyed by canonical worker-profile ID. Register the
+  // matching loopback profile against the already-created NIP source first.
+  const workerProfile = profileFor(sourceId, 0, runId).profile
+  const workerProfileResponse = await request.put(`${apiOrigin}/api/v1/site-profiles/${sourceId}`, {
+    data: { profile: workerProfile },
+  })
+  const workerProfileBody = await workerProfileResponse.json().catch(() => ({}))
+  expect(workerProfileResponse.ok(), `canonical worker profile should save: ${JSON.stringify(workerProfileBody)}`).toBeTruthy()
   const acquisitionBinding = await request.post(`${apiOrigin}/api/v1/site-profiles/${sourceId}/acquisition-binding`, {
     data: {
       source_id: sourceId,
@@ -182,22 +198,15 @@ test('unified source CRUD, 40-site batch, scheduled acquisition, narrative featu
       confirm: true,
     },
   })
-  expect(acquisitionBinding.ok(), 'reviewed canonical podcast binding should succeed').toBeTruthy()
+  const acquisitionBindingBody = await acquisitionBinding.json().catch(() => ({}))
+  expect(acquisitionBinding.ok(), `reviewed canonical podcast binding should succeed: ${JSON.stringify(acquisitionBindingBody)}`).toBeTruthy()
 
-  // Import/validate/commit 40 profiles, verify pagination and row selection,
-  // then bulk-update and archive a subset without changing the other records.
-  await page.getByTestId('tab-sources').click()
-  await page.getByTestId('source-bulk-import').click()
-  await page.getByTestId('source-bulk-file').setInputFiles({
-    name: `sites-${runId}.json`,
-    mimeType: 'application/json',
-    buffer: Buffer.from(JSON.stringify(siteProfiles)),
-  })
-  await page.getByTestId('source-bulk-validate').click()
-  await expect(page.getByTestId('bulk-validation-summary')).toContainText('40 valid')
-  await expect(page.getByTestId('bulk-validation-summary')).toContainText('0 errors')
-  await page.getByTestId('source-bulk-commit').click()
-  await expect(page.getByTestId('bulk-commit-summary')).toContainText('40 created')
+  // Create the additional sources through the canonical Add source dialog.
+  // SourcesView intentionally has no legacy bulk-import or pagination catalog.
+  for (const profile of siteProfiles) {
+    await createCanonicalSource(page, profile.source_id, profile.locator, profile.display_name, profile.source_kind)
+  }
+  await expect(page.getByTestId('sources-tab-sources')).toContainText('Registered sources · 41')
   const rollbackCandidate = profileFor(`${base}-rollback`, 2, runId)
   const malformedCandidate = profileFor('invalid source id', 3, runId)
   const rollbackBatch = [rollbackCandidate, rollbackCandidate, malformedCandidate]
@@ -224,30 +233,20 @@ test('unified source CRUD, 40-site batch, scheduled acquisition, narrative featu
   const afterRollback = await request.get(`${apiOrigin}/api/v1/site-profiles`)
   const afterRollbackBody = await afterRollback.json() as { data: Array<{ source_id: string }> }
   expect(afterRollbackBody.data.some((row) => row.source_id === rollbackCandidate.source_id)).toBe(false)
-  await page.getByTestId('source-page-size').selectOption('20')
-  await expect(page.locator('[data-testid^="source-row-"]')).toHaveCount(20)
-  await page.getByTestId('source-next-page').click()
-  await expect(page.locator('[data-testid^="source-row-"]')).toHaveCount(20)
-  await expect(page.getByTestId('source-total-count')).toContainText('41')
-  await page.getByTestId('source-search').fill(`${base}-site-01`)
-  await expect(page.getByTestId(`source-row-${base}-site-01`)).toBeVisible()
-  await page.getByTestId('source-search').clear()
-  await goToSourcePage(page, 2)
-  await page.getByTestId('source-select-page').check()
-  await page.getByTestId('source-bulk-actions').getByRole('button', { name: 'Disable selected' }).click()
-  await expect(page.getByTestId('source-bulk-result')).toContainText('20 updated')
-  await page.getByTestId('source-clear-selection').click()
-  await goToSourcePage(page, 1)
-  await expect(page.getByTestId(`source-row-${base}-site-01`)).toContainText('enabled')
-  await goToSourcePage(page, 2)
-  await page.getByTestId('source-select-page').check()
-  await page.getByTestId('source-bulk-actions').getByRole('button', { name: 'Archive selected' }).click()
-  await page.getByTestId('confirm-bulk-archive').click()
-  await expect(page.getByTestId('source-bulk-result')).toContainText('20 archived')
-  await page.getByTestId('source-filter-archived').uncheck()
-  // Keep the canonical toptradersunplugged source active for the worker below;
-  // the 20 surviving imported profiles therefore yield 21 active sources.
-  await expect(page.getByTestId('source-row-count-active')).toContainText('21')
+  await expect(page.locator('[data-testid^="source-table-row-"]')).toHaveCount(41)
+  await page.getByTestId(`source-select-${base}-site-01`).check()
+  await page.getByTestId('sources-bulk-pause').click()
+  await expect(page.getByTestId('sources-action-message')).toContainText('paused')
+  await page.getByTestId(`source-select-${base}-site-01`).check()
+  await page.getByTestId('sources-bulk-resume').click()
+  await expect(page.getByTestId('sources-action-message')).toContainText('resumed')
+  await page.getByTestId(`source-select-${base}-site-02`).check()
+  page.once('dialog', (dialog) => void dialog.accept())
+  await page.getByTestId('sources-bulk-remove').click()
+  await expect(page.getByTestId('sources-action-message')).toContainText('marked removed')
+  await page.getByTestId('sources-filter-active').click()
+  await expect(page.getByTestId(`source-table-row-${base}-site-02`)).toHaveCount(0)
+  await expect(page.getByTestId('sources-tab-sources')).toContainText('Registered sources · 41')
 
   // Canonical acquisition currently supports reviewed podcast bindings only;
   // the RSS bulk-import fixtures remain catalog-only and are not falsely marked successful.
@@ -265,7 +264,7 @@ test('unified source CRUD, 40-site batch, scheduled acquisition, narrative featu
     data: { source_id: failureSourceId, reviewed_by: 'playwright-local-fixture-review', review_note: 'Loopback 503 endpoint only.', confirm: true },
   })
   expect(failureBinding.ok()).toBeTruthy()
-  await page.getByTestId('tab-unified-workers').click()
+  await page.getByTestId('tab-workers-schedules').click()
   await page.getByTestId('worker-create').click()
   const workerForm = page.getByTestId('worker-form')
   await workerForm.getByLabel('Worker ID').fill(workerId)
@@ -362,7 +361,7 @@ test('unified source CRUD, 40-site batch, scheduled acquisition, narrative featu
   // status, and exercise worker deletion without touching the site's evidence.
   await page.getByTestId('menu-narrative').click()
   await page.getByTestId('menuitem-narrative-overview').click()
-  await page.getByTestId('tab-unified-workers').click()
+  await page.getByTestId('tab-workers-schedules').click()
   await page.getByTestId(`worker-row-${workerId}`).getByTestId('worker-run-now').click()
   await expect(page.getByTestId(`worker-job-${workerId}-manual`)).toContainText('succeeded', { timeout: 180_000 })
   await page.getByTestId(`worker-row-${workerId}`).getByTestId('worker-delete').click()
@@ -388,7 +387,7 @@ test('unified source CRUD, 40-site batch, scheduled acquisition, narrative featu
   await expect(diagnosticJob).toContainText('1 succeeded')
   await expect(diagnosticJob).toContainText('1 failed')
   await expect(diagnosticJob).toContainText('canonical_acquisition_failed')
-  await expect(diagnosticJob).toContainText('The authorized podcast profile could not be acquired')
+  await expect(diagnosticJob).toContainText('The authorized source profile could not be acquired')
   await expect(diagnosticJob).not.toContainText('Synthetic fixture failure')
   const jobsResponse = await request.get(`${apiOrigin}/api/v1/jobs?limit=200`)
   expect(jobsResponse.ok()).toBeTruthy()
@@ -398,7 +397,7 @@ test('unified source CRUD, 40-site batch, scheduled acquisition, narrative featu
   const failedItem = diagnosticJobRecord!.items.find((item) => item.source_id === failureSourceId)
   expect(failedItem?.state).toBe('failed')
   expect(failedItem?.error_code).toBe('canonical_acquisition_failed')
-  expect(failedItem?.safe_error_message).toBe('The authorized podcast profile could not be acquired')
+  expect(failedItem?.safe_error_message).toBe('The authorized source profile could not be acquired')
   expect(failedItem?.event_id).toBeNull()
   expect(failedItem?.outcome.event_written).toBe(false)
 })
