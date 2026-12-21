@@ -170,6 +170,8 @@ pub fn run() {
             riga_agent::riga_catalog,
             riga_agent::riga_list_sessions,
             riga_agent::riga_create_session,
+            riga_agent::riga_update_session_profile,
+            riga_agent::riga_session_profile_preview,
             riga_agent::riga_session_history,
             riga_agent::riga_rename_session,
             riga_agent::riga_workspace_entries,

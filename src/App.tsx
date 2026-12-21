@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useMemo, useState, type ReactNode } from 'react'
+import { Component, lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { X } from 'lucide-react'
 import { createTauriTransport } from '@rigai/assistant-ui/tauri'
@@ -43,6 +43,7 @@ class PanelErrorBoundary extends Component<{ children: ReactNode }, { error: Err
 export default function App() {
   const [localAgentOpen, setLocalAgentOpen] = useState(false)
   const [hasOpenedLocalAgent, setHasOpenedLocalAgent] = useState(false)
+  const [linkedRigaTrace, setLinkedRigaTrace] = useState<{ sessionId: string; runId: string } | null>(null)
   const [chatWidth, setChatWidth] = useState(() => {
     const saved = Number(localStorage.getItem('fina-chat-width') ?? 560)
     const base = Number.isFinite(saved) && saved > 0 ? saved : 560
@@ -67,6 +68,18 @@ export default function App() {
   // Follow fina-builder's theme instead of letting the assistant own one, and
   // hide RIGA's own title bar so the composer is not pushed off-screen.
   const theme = useExplorerStore((s) => s.theme)
+
+  useEffect(() => {
+    const openLinkedTrace = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: unknown; runId?: unknown }>).detail
+      if (!detail || typeof detail.sessionId !== 'string' || typeof detail.runId !== 'string') return
+      setLinkedRigaTrace({ sessionId: detail.sessionId, runId: detail.runId })
+      setHasOpenedLocalAgent(true)
+      setLocalAgentOpen(true)
+    }
+    window.addEventListener('fina:riga-open-session', openLinkedTrace)
+    return () => window.removeEventListener('fina:riga-open-session', openLinkedTrace)
+  }, [])
 
   const desktop = isTauriRuntime()
   // Tauri uses in-process IPC; the browser uses RIGA's HTTP/WebSocket transport
@@ -101,7 +114,7 @@ export default function App() {
           <div className="min-h-0 flex-1 overflow-hidden">
             <Suspense fallback={<div className="p-3 text-xs text-muted">Loading assistant…</div>}>
               <PanelErrorBoundary>
-                <AssistantUI showSessionHistoryButton fullWidth showHeader={false} theme={theme} transportFactory={transportFactory} />
+                <AssistantUI showSessionHistoryButton fullWidth showHeader={false} theme={theme} transportFactory={transportFactory} initialSessionId={linkedRigaTrace?.sessionId} initialRunId={linkedRigaTrace?.runId} />
               </PanelErrorBoundary>
             </Suspense>
           </div>

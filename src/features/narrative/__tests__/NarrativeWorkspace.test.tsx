@@ -18,6 +18,51 @@ const narrativeApiMock = vi.hoisted(() => ({
 
 vi.mock('../api', () => ({ narrativeApi: narrativeApiMock }))
 
+const rigaTransportMock = vi.hoisted(() => {
+  const sessions: Array<Record<string, unknown>> = []
+  const histories = new Map<string, Array<{ role: string; content: string }>>()
+  let listeners: {
+    onEvent?: (event: Record<string, unknown>) => void
+    onProviderConfigured?: (endpoint: string, model: string, reasoning: string, kind: string, api: string, subagent: string, providerId?: string) => void
+  } | null = null
+  const createSession = vi.fn(async (request: Record<string, unknown>) => {
+    const sourceRef = request.source_ref as Record<string, string>
+    const existing = sessions.find((session) => {
+      const ref = session.source_ref as Record<string, string> | undefined
+      return ref?.workflow === sourceRef.workflow && ref?.transcript_id === sourceRef.transcript_id && ref?.operation_id === sourceRef.operation_id
+    })
+    if (existing) return existing
+    const session = { id: `riga-session-${sessions.length + 1}`, title: request.title, workspace: request.workspace, scenario: request.scenario, source_ref: sourceRef }
+    sessions.push(session)
+    histories.set(session.id as string, [])
+    return session
+  })
+  const updateSessionProfile = vi.fn(async () => undefined)
+  const startRun = vi.fn(async (runId: string, sessionId: string, prompt: string) => {
+    const output = 'Transcript result: restrictive policy, supported by the retained quote.'
+    histories.get(sessionId)?.push({ role: 'user', content: prompt }, { role: 'assistant', content: output })
+    const emit = (sequence: number, event: Record<string, unknown>) => listeners?.onEvent?.({ session_id: sessionId, run_id: runId, event_id: `event-${sequence}`, event })
+    listeners?.onProviderConfigured?.('', 'fixture-model', 'low', 'remote', 'responses', '', 'provider-fixture')
+    emit(1, { RunStarted: null })
+    emit(2, { ProviderWarning: { message: 'Using the configured fallback route.' } })
+    emit(3, { TextDelta: { delta: output } })
+    emit(4, { RunCompleted: { output } })
+  })
+  const transport = {
+    connect: vi.fn(async () => undefined), close: vi.fn(), listSessions: vi.fn(async () => [...sessions]), createSession,
+    updateSessionProfile, sessionHistory: vi.fn(async (sessionId: string) => [...(histories.get(sessionId) ?? [])]), startRun,
+    listActiveRuns: vi.fn(async () => []), resumeRun: vi.fn(async () => undefined), cancelRun: vi.fn(async () => undefined),
+  }
+  return {
+    sessions, histories, transport, createSession, updateSessionProfile, startRun,
+    factory: vi.fn((_url: string, nextListeners: typeof listeners) => { listeners = nextListeners; return transport }),
+    reset() { sessions.splice(0); histories.clear(); createSession.mockClear(); updateSessionProfile.mockClear(); startRun.mockClear(); transport.connect.mockClear(); transport.listSessions.mockClear(); transport.sessionHistory.mockClear() },
+  }
+})
+
+vi.mock('@rigai/assistant-ui/http', () => ({ createHttpTransport: rigaTransportMock.factory }))
+vi.mock('@rigai/assistant-ui/tauri', () => ({ createTauriTransport: rigaTransportMock.factory }))
+
 describe('NarrativeWorkflowGuide', () => {
   it('explains the separate source paths and navigates to the workflow views', () => {
     const onOpen = vi.fn()
@@ -121,12 +166,16 @@ describe('ProviderStatusPanel', () => {
     expect(screen.getByRole('button', { name: /Allow remote extraction/ })).toBeTruthy()
   })
 
-  it('documents how to start the OpenCode adapter when that provider type cannot run', () => {
-    render(<ProviderStatusPanel status={{ ...providerStatus, provider_type: 'opencode_open_ai_compatible', consent: 'granted', extraction_state: 'unavailable' }} busy={false} onGrant={vi.fn()} onRevoke={vi.fn()} />)
-    expect(screen.getByText('How to start the OpenCode adapter')).toBeTruthy()
-    expect(screen.getByText(/npm run build --workspace @rigai\/opencode/)).toBeTruthy()
-    expect(screen.getByText(/RIGA_OPENCODE_PORT=8791/)).toBeTruthy()
-    expect(screen.getByText(/127\.0\.0\.1:8791\/v1/)).toBeTruthy()
+  it('explains that NIP extraction uses the OpenCode CLI, not adapter health', () => {
+    render(<ProviderStatusPanel status={{ ...providerStatus, provider_type: 'opencode_open_ai_compatible', model: 'opencode/big-pickle', consent: 'granted', extraction_state: 'unavailable' }} busy={false} onGrant={vi.fn()} onRevoke={vi.fn()} />)
+    expect(screen.getByText('How NIP uses OpenCode')).toBeTruthy()
+    expect(screen.getByText(/NIP claim and entity extraction invokes/)).toBeTruthy()
+    expect(screen.getByText('opencode run')).toBeTruthy()
+    expect(screen.getByText(/healthy adapter only proves the HTTP service is running/)).toBeTruthy()
+    expect(screen.getByText(/status checks RIGA configuration and consent, not model inference/)).toBeTruthy()
+    expect(screen.getByText(/archived CLI session may still retain conversation content/)).toBeTruthy()
+    expect(screen.queryByText(/How to start the OpenCode adapter/)).toBeNull()
+    expect(screen.queryByText(/RIGA_OPENCODE_PORT=8791/)).toBeNull()
   })
 
   it('shows unavailable bridge state without falling back to a fake provider', () => {
@@ -231,6 +280,17 @@ describe('EvidencePanel', () => {
     render(<EvidencePanel page={page} loading={false} error={null} onRetry={vi.fn()} onOpenNipEvent={vi.fn()} />)
     expect(screen.getByText(/Unavailable origins: scraper_item/)).toBeTruthy()
     expect(screen.getByText('NIP event')).toBeTruthy()
+  })
+
+  it('renders a legacy event without a content hash in the evidence row', () => {
+    const legacyEvent = { ...event, content_hash: undefined } as unknown as NipEvent
+    const page: NarrativeEvidencePage = {
+      nip_next_cursor: null,
+      unavailable_origins: [],
+      records: [{ origin: 'nip_event', native_id: legacyEvent.event_id, event: legacyEvent }],
+    }
+    render(<EvidencePanel page={page} loading={false} error={null} onRetry={vi.fn()} onOpenNipEvent={vi.fn()} />)
+    expect(screen.getByRole('button', { name: /hash not recorded/ })).toBeTruthy()
   })
 })
 
@@ -468,11 +528,17 @@ describe('TranscriptDialog', () => {
     expect(onClose).toHaveBeenCalled()
   })
 
+  it('renders a legacy event without a content hash', () => {
+    const legacyEvent = { ...event, content_hash: undefined } as unknown as NipEvent
+    render(<TranscriptDialog event={legacyEvent} busy={false} status={null} extractionAvailable={false} onClose={vi.fn()} onExtract={vi.fn()} onOpenInList={vi.fn()} />)
+    expect(screen.getByRole('dialog').textContent).toContain('content hash not recorded')
+  })
+
   it('offers extraction and a link to the event list only when available', () => {
     const onExtract = vi.fn()
     const onOpenInList = vi.fn()
     render(<TranscriptDialog event={event} busy={false} status="3 claims committed" extractionAvailable onClose={vi.fn()} onExtract={onExtract} onOpenInList={onOpenInList} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Extract claims + equity entities' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Analyze transcript with RIGA' }))
     fireEvent.click(screen.getByRole('button', { name: 'Show in event list' }))
     expect(onExtract).toHaveBeenCalled()
     expect(onOpenInList).toHaveBeenCalled()
@@ -517,13 +583,6 @@ function stubWorkspaceApi() {
   narrativeApiMock.findPodcastEpisodeEvent.mockResolvedValue({ event: null })
 }
 
-const availableProvider = {
-  configured: true, bridge_state: 'ready' as const, provider_kind: 'remote', provider_id: 'provider-a',
-  model: 'gpt-test', reasoning_effort: 'low', provider_api: 'chat', remote: true,
-  consent: 'granted' as const, consent_recorded_at: '2026-11-18T01:00:00Z', disclosure: null,
-  extraction_state: 'available' as const, warnings: [],
-}
-
 describe('claim extraction feedback', () => {
   it('filters the long Event review retained-events list by all words', async () => {
     stubWorkspaceApi()
@@ -536,55 +595,73 @@ describe('claim extraction feedback', () => {
     expect(screen.queryByText('episode-1')).toBeNull()
   })
 
-  it('reports a provider failure next to the action instead of failing silently', async () => {
+  it('renders selected legacy event details without a content hash', async () => {
     stubWorkspaceApi()
-    narrativeApiMock.providerStatus.mockResolvedValue(availableProvider)
-    narrativeApiMock.extractClaimsFromEvent.mockRejectedValueOnce(new Error('the provider run did not complete'))
+    const legacyEvent = { ...event, content_hash: undefined } as unknown as NipEvent
+    narrativeApiMock.searchEvents.mockResolvedValue({ events: [legacyEvent], next_cursor: null })
+    render(<NarrativeWorkspace />)
+    fireEvent.click(screen.getByTestId('event-review-tab-events'))
+    fireEvent.click(await screen.findByText('episode-1', {}, { timeout: 5000 }))
+    const detail = await screen.findByTestId('event-details', {}, { timeout: 5000 })
+    expect(detail.textContent).toContain('content hash not recorded')
+  }, 10000)
+
+  it('creates a source-linked RIGA transcript_analysis run and shows its persisted result and trace link', async () => {
+    stubWorkspaceApi()
+    rigaTransportMock.reset()
+    const dispatch = vi.spyOn(window, 'dispatchEvent')
     render(<NarrativeWorkspace />)
     fireEvent.click(screen.getByTestId('event-review-tab-events'))
     await waitFor(() => expect(screen.getByText('episode-1')).toBeTruthy())
     fireEvent.click(screen.getByText('episode-1'))
-    const extract = await screen.findByRole('button', { name: 'Extract claims + equity entities' })
-    fireEvent.click(extract)
-    const alerts = await screen.findAllByRole('alert')
-    const alert = alerts.find((node) => node.textContent?.includes('provider run did not complete'))!
-    expect(alert.textContent).toContain('the provider run did not complete')
-    expect(alert.textContent).toContain('Check that the active provider')
-    // The failed run re-reads the provider state instead of leaving the panel
-    // claiming extraction is ready.
-    await waitFor(() => expect(narrativeApiMock.providerStatus).toHaveBeenCalledTimes(2))
+    fireEvent.click(await screen.findByRole('button', { name: 'Analyze retained transcript with RIGA' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Analyze transcript with RIGA' }))
+
+    const result = await screen.findByTestId('riga-transcript-result')
+    expect(result.textContent).toContain('Transcript result')
+    expect(screen.getByTestId('riga-transcript-provider')).toHaveTextContent('provider-fixture · fixture-model')
+    expect(screen.getByText('Provider warning: Using the configured fallback route.')).toBeTruthy()
+    expect(rigaTransportMock.createSession).toHaveBeenCalledWith(expect.objectContaining({
+      scenario: 'transcript_analysis',
+      source_ref: expect.objectContaining({ workflow: 'narrative', source_id: event.source_id, source_native_id: event.source_native_id, transcript_id: event.event_id, content_hash: event.content_hash }),
+    }))
+    expect(rigaTransportMock.updateSessionProfile).toHaveBeenCalledWith(expect.any(String), 'transcript_analysis', expect.objectContaining({ allowed_tools: [] }))
+    expect(rigaTransportMock.startRun).toHaveBeenCalledTimes(1)
+    expect(narrativeApiMock.extractClaimsFromEvent).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open exact RIGA trace' }))
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'fina:riga-open-session' }))
+    fireEvent.click(screen.getByTestId('transcript-dialog').querySelector('header button')!)
+    fireEvent.click(await screen.findByRole('button', { name: 'Analyze retained transcript with RIGA' }))
+    expect(await screen.findByTestId('riga-transcript-result')).toHaveTextContent('Transcript result')
+    expect(rigaTransportMock.sessions).toHaveLength(1)
+    expect(rigaTransportMock.startRun).toHaveBeenCalledTimes(1)
   })
 
-  it('calls the configured provider and reports zero claims and entity candidates', async () => {
-    stubWorkspaceApi()
-    narrativeApiMock.providerStatus.mockResolvedValue(availableProvider)
-    narrativeApiMock.extractClaimsFromEvent.mockResolvedValueOnce({ extraction_run_id: 'run-test', model: 'gpt-test', claims_count: 0, entity_candidates_count: 0, entity_candidates_require_review: true })
-    render(<NarrativeWorkspace />)
-    fireEvent.click(screen.getByTestId('event-review-tab-events'))
-    await waitFor(() => expect(screen.getByText('episode-1')).toBeTruthy())
-    fireEvent.click(screen.getByText('episode-1'))
-    fireEvent.click(await screen.findByRole('button', { name: 'Extract claims + equity entities' }))
-    await waitFor(() => expect(narrativeApiMock.extractClaimsFromEvent).toHaveBeenCalledWith(event.event_id))
-    expect((await screen.findAllByText(/0 claims and 0 equity candidates saved from gpt-test/)).length).toBeGreaterThan(0)
-    expect(screen.queryByText(/no provider call was made/i)).toBeNull()
+  it('shows RIGA failures inside the transcript dialog as alerts', () => {
+    render(<TranscriptDialog event={event} busy={false} status="the RIGA run did not complete" statusIsError analysis={{ eventId: event.event_id, sessionId: 'session-x', runId: 'run-x', state: 'failed', output: '', error: 'the RIGA run did not complete', activity: [] }} extractionAvailable onClose={vi.fn()} onExtract={vi.fn()} onOpenInList={vi.fn()} />)
+    expect(screen.getAllByRole('alert').some((alert) => alert.textContent?.includes('the RIGA run did not complete'))).toBe(true)
   })
 
-  it('shows elapsed time while the provider run is in flight', async () => {
-    stubWorkspaceApi()
-    narrativeApiMock.providerStatus.mockResolvedValue(availableProvider)
-    narrativeApiMock.extractClaimsFromEvent.mockReturnValue(new Promise(() => {}))
-    render(<NarrativeWorkspace />)
-    fireEvent.click(screen.getByTestId('event-review-tab-events'))
-    await waitFor(() => expect(screen.getByText('episode-1')).toBeTruthy())
-    fireEvent.click(screen.getByText('episode-1'))
-    fireEvent.click(await screen.findByRole('button', { name: 'Extract claims + equity entities' }))
-    const waiting = await screen.findByTestId('extraction-waiting')
-    expect(waiting.textContent).toContain('host-selected claim provider')
-  })
+  it('shows run activity and exposes cancellation for a running transcript analysis', () => {
+    const onCancelRun = vi.fn()
+    render(<TranscriptDialog
+      event={event}
+      busy={false}
+      status={null}
+      analysis={{ eventId: event.event_id, sessionId: 'session-x', runId: 'run-x', state: 'running', output: '', error: null, activity: ['Provider warning: route fallback'] }}
+      provider={{ providerId: 'provider-fixture', model: 'fixture-model' }}
+      extractionAvailable
+      onClose={vi.fn()}
+      onExtract={vi.fn()}
+      onOpenInList={vi.fn()}
+      onCancelRun={onCancelRun}
+    />)
 
-  it('shows a failed extraction inside the transcript dialog as an alert', () => {
-    render(<TranscriptDialog event={event} busy={false} status="the provider run did not complete" statusIsError extractionAvailable onClose={vi.fn()} onExtract={vi.fn()} onOpenInList={vi.fn()} />)
-    expect(screen.getByRole('alert').textContent).toContain('the provider run did not complete')
+    expect(screen.getByText('Provider warning: route fallback')).toBeTruthy()
+    expect(screen.getByTestId('riga-transcript-provider')).toHaveTextContent('provider-fixture · fixture-model')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel RIGA run' }))
+    expect(onCancelRun).toHaveBeenCalledOnce()
   })
 })
 

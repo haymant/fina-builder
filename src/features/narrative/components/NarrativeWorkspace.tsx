@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { Activity, AlertCircle, ArrowLeft, BarChart3, BookOpen, CheckCircle2, ChevronRight, Circle, Clapperboard, Clock3, Database, FileText, ListChecks, Network, RefreshCw, Search, ShieldCheck, Sparkles, WifiOff } from 'lucide-react'
 import { invoke } from '@tauri-apps/api/core'
+import { createHttpTransport } from '@rigai/assistant-ui/http'
+import { createTauriTransport } from '@rigai/assistant-ui/tauri'
 import { Button } from '../../../components/ui/button'
 import { PanelCard } from '../../shared/components/PanelCard'
 import { AsrReadiness, CachedMediaPanel, JobProgress, TranscriptionActivity } from './TranscriptionReview'
@@ -27,10 +29,23 @@ import { TimelineView } from './TimelineView'
 import { EntitiesView } from './EntitiesView'
 import { ThesisView } from './ThesisView'
 import { useConfirm } from '../../workspace/components/useConfirm'
+import { createTranscriptAnalysisOperation, findLinkedTranscriptSessions, startTranscriptAnalysis, type TranscriptAnalysisOperation, type TranscriptAnalysisSession, type TranscriptAnalysisSource, type TranscriptAnalysisTransport } from '../rigaTranscriptAnalysis'
 import './narrative.css'
 
 const narrativeApi = narrativeRepository.nip
 const scraperApi = narrativeRepository.scraper
+
+type TranscriptRunEnvelope = { session_id: string; run_id: string; event: unknown }
+type TranscriptRunView = { eventId: string; sessionId: string; runId: string; state: 'starting' | 'running' | 'completed' | 'failed' | 'cancelled'; output: string; error: string | null; activity: string[] }
+type RigaProviderView = { providerId: string | null; model: string }
+
+function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+}
+
+function rigaOpenSession(sessionId: string, runId: string) {
+  window.dispatchEvent(new CustomEvent('fina:riga-open-session', { detail: { sessionId, runId } }))
+}
 
 /** Revamp §c.1: every view is a first-class, deep-linkable destination. */
 export type NarrativeView = 'overview' | 'radar' | 'timeline' | 'graph' | 'entities' | 'sources' | 'workers' | 'schedules' | 'themes' | 'editorial' | 'claims' | 'thesis' | 'features' | 'feature-sets'
@@ -39,6 +54,39 @@ function formatDate(value: string | null | undefined): string {
   if (!value) return 'Not available'
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date)
+}
+
+function formatContentHashPreview(value: string | null | undefined, length = 12): string {
+  const hash = value?.trim()
+  return hash ? `${hash.slice(0, length)}…` : 'not recorded'
+}
+
+function extractionFailureMessage(reason: unknown, depth = 0): string {
+  if (depth > 3) return 'Claim extraction failed.'
+  if (reason instanceof Error) return reason.message.trim() || 'Claim extraction failed.'
+  if (typeof reason === 'string') {
+    const text = reason.trim()
+    if (!text) return 'Claim extraction failed.'
+    const jsonStart = text.indexOf('{')
+    if (jsonStart >= 0) {
+      try {
+        const parsed: unknown = JSON.parse(text.slice(jsonStart))
+        const nested = extractionFailureMessage(parsed, depth + 1)
+        if (nested !== 'Claim extraction failed.') return nested
+      } catch {
+        // Preserve the original transport detail if its JSON suffix is malformed.
+      }
+    }
+    return text.slice(0, 600)
+  }
+  if (typeof reason === 'object' && reason !== null) {
+    const detail = reason as Record<string, unknown>
+    for (const key of ['message', 'error', 'details', 'cause']) {
+      const message = extractionFailureMessage(detail[key], depth + 1)
+      if (message !== 'Claim extraction failed.') return message
+    }
+  }
+  return 'Claim extraction failed.'
 }
 
 function readableEventText(value: string | null | undefined): string {
@@ -97,10 +145,10 @@ export function EvidencePanel({ page, loading, error, onRetry, onOpenNipEvent, o
   const renderRecord = (record: NarrativeEvidenceRecord) => {
     if (record.origin === 'nip_event') {
       const event = record.event
-      return <button type="button" className="narrative-event-row" key={`${record.origin}:${record.native_id}`} onClick={() => onOpenNipEvent(event)}><div className="narrative-event-icon"><FileText size={15} /></div><div className="min-w-0 flex-1 text-left"><div className="flex items-center gap-2"><strong className="truncate text-xs text-main">{event.source_native_id || event.event_id}</strong><span className="narrative-chip">NIP event</span></div><p className="mt-1 line-clamp-2 text-[11px] text-muted">{readableEventText(event.content_text)}</p><p className="mt-1 text-[10px] text-muted">{event.source_id} · published {formatDate(event.times.published_at)} · hash <code>{event.content_hash.slice(0, 12)}…</code></p></div><ChevronRight size={15} className="shrink-0 text-muted" /></button>
+      return <button type="button" className="narrative-event-row" key={`${record.origin}:${record.native_id}`} onClick={() => onOpenNipEvent(event)}><div className="narrative-event-icon"><FileText size={15} /></div><div className="min-w-0 flex-1 text-left"><div className="flex items-center gap-2"><strong className="truncate text-xs text-main">{event.source_native_id || event.event_id}</strong><span className="narrative-chip">NIP event</span></div><p className="mt-1 line-clamp-2 text-[11px] text-muted">{readableEventText(event.content_text)}</p><p className="mt-1 text-[10px] text-muted">{event.source_id} · published {formatDate(event.times.published_at)} · hash <code>{formatContentHashPreview(event.content_hash, 12)}…</code></p></div><ChevronRight size={15} className="shrink-0 text-muted" /></button>
     }
     const item = record.item
-    return <article className="narrative-event-row" key={`${record.origin}:${record.native_id}`}><div className="narrative-event-icon"><Database size={15} /></div><div className="min-w-0 flex-1"><div className="flex items-center gap-2"><strong className="truncate text-xs text-main">{item.title || item.id}</strong><span className="narrative-chip">Scraper item</span></div><p className="mt-1 line-clamp-2 text-[11px] text-muted">{item.body_markdown || 'Body not requested for this read.'}</p><p className="mt-1 text-[10px] text-muted">{item.site_id} · published {formatDate(item.published_at)} · {item.availability_mode} · hash <code>{item.content_hash.slice(0, 12)}…</code></p><p className="mt-1 truncate text-[10px] text-muted" title={item.source_url}>{item.source_url}</p></div></article>
+    return <article className="narrative-event-row" key={`${record.origin}:${record.native_id}`}><div className="narrative-event-icon"><Database size={15} /></div><div className="min-w-0 flex-1"><div className="flex items-center gap-2"><strong className="truncate text-xs text-main">{item.title || item.id}</strong><span className="narrative-chip">Scraper item</span></div><p className="mt-1 line-clamp-2 text-[11px] text-muted">{item.body_markdown || 'Body not requested for this read.'}</p><p className="mt-1 text-[10px] text-muted">{item.site_id} · published {formatDate(item.published_at)} · {item.availability_mode} · hash <code>{formatContentHashPreview(item.content_hash, 12)}…</code></p><p className="mt-1 truncate text-[10px] text-muted" title={item.source_url}>{item.source_url}</p></div></article>
   }
   return <PanelCard title="Canonical evidence" subtitle="Read-only unified view · records retain their native provenance" collapsible={false} bodyClassName="overflow-auto" actions={<Button variant="outline" size="sm" onClick={onRetry} disabled={loading}><RefreshCw size={12} className={loading ? 'animate-spin' : ''} /> Refresh</Button>}>
     {error ? <div className="narrative-notice narrative-notice-warning" role="status"><WifiOff size={15} /><div className="min-w-0 flex-1"><strong>Evidence origin unavailable</strong><p>{error}</p></div></div> : null}
@@ -200,10 +248,7 @@ export function ProviderStatusPanel({ status, busy, onGrant, onRevoke }: { statu
   if (!status) return <PanelCard title="Extraction provider" bodyClassName="narrative-card-body" subtitle="Configured through the RIGA assistant · credentials stay in the desktop host" collapsible={false}><p className="text-[11px] text-muted">Checking the configured provider…</p></PanelCard>
   if (!status.configured) return <PanelCard title="Extraction provider" bodyClassName="narrative-card-body" subtitle="Configured through the RIGA assistant · credentials stay in the desktop host" collapsible={false}><div className="space-y-2"><div className="flex items-center gap-2"><WifiOff size={14} className="text-amber-700" /><strong className="text-xs text-main">{status.bridge_state === 'not_configured' ? 'Provider bridge not configured' : 'Provider unavailable'}</strong></div><p className="text-[10px] text-muted">Claim extraction stays unavailable. NIP does not fall back to a different or fake provider.</p>{status.warnings.length ? <p className="text-[10px] text-amber-700">{status.warnings.join(' · ')}</p> : null}</div></PanelCard>
   const consentLabel = status.remote ? status.consent.replace('_', ' ') : 'not required for local models'
-  return <PanelCard title="Extraction provider" bodyClassName="narrative-card-body" subtitle="Configured through the RIGA assistant · credentials stay in the desktop host" collapsible={false}><div className="space-y-2"><div className="flex items-center justify-between gap-2"><strong className="text-xs text-main">{status.model}</strong><span className="narrative-chip">{status.remote ? 'remote' : 'local'}</span></div><dl className="narrative-provenance"><div><dt>Provider</dt><dd>{status.provider_id || status.provider_api || 'Configured provider'}</dd></div><div><dt>Reasoning</dt><dd>{status.reasoning_effort || 'Default'}</dd></div><div><dt>Consent</dt><dd>{consentLabel}</dd></div><div><dt>Extraction</dt><dd>{status.extraction_state.replace('_', ' ')}</dd></div></dl>{status.remote && status.disclosure && status.consent !== 'granted' ? <p className="text-[10px] text-amber-700" role="status">{status.disclosure}</p> : null}{status.consent_recorded_at ? <p className="text-[10px] text-muted">Consent recorded {formatDate(status.consent_recorded_at)}</p> : null}{status.warnings.length ? <p className="text-[10px] text-amber-700">{status.warnings.join(' · ')}</p> : null}<div className="flex flex-wrap gap-2">{status.remote && status.consent !== 'granted' ? <Button size="sm" disabled={busy} onClick={() => void onGrant()}><ShieldCheck size={13} /> {busy ? 'Recording…' : 'Allow remote extraction'}</Button> : null}{status.remote && status.consent === 'granted' ? <Button size="sm" variant="outline" disabled={busy} onClick={() => void onRevoke()}><WifiOff size={13} /> {busy ? 'Revoking…' : 'Revoke remote consent'}</Button> : null}</div>{status.provider_type === 'opencode_open_ai_compatible' ? <details className="narrative-adapter-guide" open={status.extraction_state !== 'available'}><summary>How to start the OpenCode adapter</summary><p>This provider type talks to the RIGA OpenCode adapter on <code>http://127.0.0.1:8791/v1</code>. RIGA starts it on demand; it is missing here, so point the host at a built adapter:</p><pre>{`cd modules/riga
-npm install
-npm run build --workspace @rigai/opencode
-RIGA_OPENCODE_ADAPTER="$PWD/packages/opencode/dist/cli.js"`}</pre><p>Restart the desktop app with that variable set, then press <strong>Use provider</strong> again. To run the adapter by hand instead:</p><pre>{`RIGA_OPENCODE_PORT=8791 node modules/riga/packages/opencode/dist/cli.js`}</pre><p>The adapter needs <code>opencode</code> on <code>PATH</code> (it launches <code>opencode serve</code> on 4096 unless <code>OPENCODE_BASE_URL</code> is set). <code>RIGA_OPENCODE_BIN</code> works in place of a PATH install, and <code>RIGA_OPENCODE_PORT</code> changes the port.</p></details> : null}</div></PanelCard>
+  return <PanelCard title="Extraction provider" bodyClassName="narrative-card-body" subtitle="Configured through the RIGA assistant · credentials stay in the desktop host" collapsible={false}><div className="space-y-2"><div className="flex items-center justify-between gap-2"><strong className="text-xs text-main">{status.model}</strong><span className="narrative-chip">{status.remote ? 'remote' : 'local'}</span></div><dl className="narrative-provenance"><div><dt>Provider</dt><dd>{status.provider_id || status.provider_api || 'Configured provider'}</dd></div><div><dt>Reasoning</dt><dd>{status.reasoning_effort || 'Default'}</dd></div><div><dt>Consent</dt><dd>{consentLabel}</dd></div><div><dt>Extraction gate</dt><dd>{status.extraction_state.replace('_', ' ')}</dd></div></dl>{status.remote && status.disclosure && status.consent !== 'granted' ? <p className="text-[10px] text-amber-700" role="status">{status.disclosure}</p> : null}{status.consent_recorded_at ? <p className="text-[10px] text-muted">Consent recorded {formatDate(status.consent_recorded_at)}</p> : null}{status.warnings.length ? <p className="text-[10px] text-amber-700">{status.warnings.join(' · ')}</p> : null}<div className="flex flex-wrap gap-2">{status.remote && status.consent !== 'granted' ? <Button size="sm" disabled={busy} onClick={() => void onGrant()}><ShieldCheck size={13} /> {busy ? 'Recording…' : 'Allow remote extraction'}</Button> : null}{status.remote && status.consent === 'granted' ? <Button size="sm" variant="outline" disabled={busy} onClick={() => void onRevoke()}><WifiOff size={13} /> {busy ? 'Revoking…' : 'Revoke remote consent'}</Button> : null}</div>{status.provider_type === 'opencode_open_ai_compatible' ? <details className="narrative-adapter-guide" open><summary>How NIP uses OpenCode</summary><p>NIP claim and entity extraction invokes <code>opencode run</code> directly with the selected model <code>{status.model}</code>. It does not use the Responses adapter at <code>http://127.0.0.1:8791/v1</code>; a healthy adapter only proves the HTTP service is running.</p><p>Provider status checks RIGA configuration and consent, not model inference. NIP stages the prompt in a private temporary file and removes it after the CLI run. OpenCode&rsquo;s archived CLI session may still retain conversation content in its local session store.</p></details> : null}</div></PanelCard>
 }
 
 type EpisodeSort = 'published_desc' | 'title_asc'
@@ -347,7 +392,7 @@ function EventRow({ event, onOpen }: { event: NipEvent; onOpen: () => void }) {
   )
 }
 
-export function TranscriptDialog({ event, busy, status, statusIsError = false, extractionAvailable, onClose, onExtract, onOpenInList }: { event: NipEvent; busy: boolean; status: string | null; statusIsError?: boolean; extractionAvailable: boolean; onClose: () => void; onExtract: () => void; onOpenInList: () => void }) {
+export function TranscriptDialog({ event, busy, status, statusIsError = false, extractionAvailable, onClose, onExtract, onOpenInList, analysis = null, linkedSessions = [], provider = null, onOpenRun, onCancelRun, lookupBusy = false }: { event: NipEvent; busy: boolean; status: string | null; statusIsError?: boolean; extractionAvailable: boolean; onClose: () => void; onExtract: () => void; onOpenInList: () => void; analysis?: TranscriptRunView | null; linkedSessions?: TranscriptAnalysisSession[]; provider?: RigaProviderView | null; onOpenRun?: (sessionId: string, runId: string) => void; onCancelRun?: () => void; lookupBusy?: boolean }) {
   useEffect(() => {
     const handleKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
     window.addEventListener('keydown', handleKey)
@@ -362,13 +407,25 @@ export function TranscriptDialog({ event, busy, status, statusIsError = false, e
         </header>
         <p className="narrative-dialog-text">{readableEventText(event.content_text)}</p>
         <footer className="narrative-dialog-foot">
-          <div className="flex flex-col items-start gap-1"><code className="text-[10px] text-muted" data-testid="retained-event-id">{event.event_id}</code><code className="text-[10px] text-muted">content hash {event.content_hash.slice(0, 18)}…</code></div>
+          <div className="flex flex-col items-start gap-1"><code className="text-[10px] text-muted" data-testid="retained-event-id">{event.event_id}</code><code className="text-[10px] text-muted">content hash {formatContentHashPreview(event.content_hash, 18)}…</code></div>
           <div className="flex flex-wrap justify-end gap-2">
             <Button variant="outline" size="sm" onClick={onOpenInList}>Show in event list</Button>
-            {extractionAvailable ? <Button size="sm" disabled={busy} onClick={onExtract}>{busy ? 'Extracting…' : 'Extract claims + equity entities'}</Button> : null}
+            {extractionAvailable ? <Button size="sm" disabled={busy || lookupBusy || analysis?.state === 'running'} onClick={onExtract}>{busy ? 'Starting RIGA analysis…' : lookupBusy ? 'Finding linked RIGA session…' : 'Analyze transcript with RIGA'}</Button> : null}
           </div>
         </footer>
-        {!extractionAvailable ? <p className="narrative-extraction-hint">No configured claim provider is available. Configure the host-selected provider in the Extraction provider card and grant consent if it is remote.</p> : null}
+        <section className="mt-3 rounded border border-current/10 p-3" aria-label="RIGA transcript analysis" data-testid="riga-transcript-analysis">
+          <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="eyebrow">RIGA session · transcript_analysis</p><p className="mt-1 text-[10px] text-muted">Transcript-only analysis draft; no workspace context or tools.</p></div>{provider ? <span className="narrative-chip" data-testid="riga-transcript-provider">{provider.providerId ? `${provider.providerId} · ` : ''}{provider.model}</span> : <span className="narrative-chip">Provider not reported</span>}</div>
+          {analysis ? <div className="mt-3 space-y-2" data-testid="riga-run-view" data-run-state={analysis.state}>
+            <p className="text-[11px] text-main" role="status">Run {analysis.state} · {analysis.runId}</p>
+            <p className="text-[10px] text-muted">Session {analysis.sessionId || 'creating…'} · scenario transcript_analysis · token usage not reported by the current transport.</p>
+            {onOpenRun && analysis.sessionId ? <Button variant="outline" size="sm" onClick={() => onOpenRun?.(analysis.sessionId, analysis.runId)}>Open exact RIGA trace</Button> : null}
+            {analysis.state === 'running' && onCancelRun ? <Button variant="outline" size="sm" onClick={onCancelRun}>Cancel RIGA run</Button> : null}
+            {analysis.activity.length ? <div><p className="text-[10px] font-semibold text-main">Events and tool activity</p><ul className="mt-1 space-y-1 text-[10px] text-muted">{analysis.activity.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul></div> : null}
+            {analysis.error ? <p className="text-[11px] text-amber-700" role="alert">{analysis.error}</p> : null}
+            {analysis.output ? <div><p className="text-[10px] font-semibold text-main">Final result</p><pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap text-xs text-main" data-testid="riga-transcript-result">{analysis.output}</pre></div> : null}
+          </div> : null}
+          {linkedSessions.length ? <div className="mt-3"><p className="text-[10px] font-semibold text-main">Existing linked analysis sessions</p><div className="mt-1 flex flex-wrap gap-2">{linkedSessions.map((session) => session.source_ref?.run_id ? <Button key={session.id} variant="outline" size="sm" onClick={() => onOpenRun?.(session.id, session.source_ref!.run_id)}>Reopen RIGA trace · {session.id.slice(0, 12)}</Button> : null)}</div></div> : null}
+        </section>
         {status ? <p className={`narrative-dialog-status${statusIsError ? ' is-error' : ''}`} role={statusIsError ? 'alert' : 'status'}>{status}</p> : null}
       </div>
     </div>
@@ -557,6 +614,16 @@ export function NarrativeWorkspace({ view = 'overview', onOpenVideoEpisode, onNi
   const [canonicalEventDetail, setCanonicalEventDetail] = useState<CanonicalEventDetail | null>(null)
   const [transcriptEvent, setTranscriptEvent] = useState<NipEvent | null>(null)
   const [eventTranscriptionMessage, setEventTranscriptionMessage] = useState<string | null>(null)
+  const [transcriptAnalysis, setTranscriptAnalysis] = useState<TranscriptRunView | null>(null)
+  const [linkedTranscriptSessions, setLinkedTranscriptSessions] = useState<TranscriptAnalysisSession[]>([])
+  const [transcriptRigaProvider, setTranscriptRigaProvider] = useState<RigaProviderView | null>(null)
+  const [transcriptAnalysisBusy, setTranscriptAnalysisBusy] = useState(false)
+  const [transcriptSessionLookupBusy, setTranscriptSessionLookupBusy] = useState(false)
+  const transcriptRigaTransport = useRef<TranscriptAnalysisTransport | null>(null)
+  const transcriptRigaConnecting = useRef<Promise<TranscriptAnalysisTransport> | null>(null)
+  const activeTranscriptRun = useRef<{ eventId: string; runId: string; sessionId?: string } | null>(null)
+  const transcriptRunEventHandler = useRef<(envelope: TranscriptRunEnvelope) => void>(() => undefined)
+  const transcriptAnalysisOperation = useRef<TranscriptAnalysisOperation | null>(null)
   const [derivedMessage, setDerivedMessage] = useState<string | null>(null)
   const [derivedBusy, setDerivedBusy] = useState(false)
   const [selectedClaimId, setSelectedClaimId] = useState<string>()
@@ -581,6 +648,100 @@ export function NarrativeWorkspace({ view = 'overview', onOpenVideoEpisode, onNi
   }, [])
   const handleWorkerCountChange = useCallback((count: number) => setDefinedWorkerCount(count), [])
   const handleSourceCountsChange = useCallback((counts: { registeredSources: number; workerProfiles: number }) => setWorkerProfileCount(counts.workerProfiles), [])
+
+  const ensureTranscriptRigaTransport = useCallback(async (): Promise<TranscriptAnalysisTransport> => {
+    let transport = transcriptRigaTransport.current
+    if (!transport) {
+      const listeners = {
+        onEvent: (envelope: TranscriptRunEnvelope) => transcriptRunEventHandler.current(envelope),
+        onProviderConfigured: (_endpoint: string, model: string, _reasoning: string, _kind: string, _api: string, _subagent: string, providerId?: string) => {
+          setTranscriptRigaProvider({ providerId: providerId ?? null, model })
+        },
+      }
+      transport = (isTauriRuntime() ? createTauriTransport({ listeners }) : createHttpTransport('', listeners)) as unknown as TranscriptAnalysisTransport
+      transcriptRigaTransport.current = transport
+    }
+    if (!transcriptRigaConnecting.current) {
+      const connectedTransport = transport
+      transcriptRigaConnecting.current = connectedTransport.connect().then(() => connectedTransport).catch((reason) => {
+        connectedTransport.close()
+        transcriptRigaTransport.current = null
+        transcriptRigaConnecting.current = null
+        throw reason
+      })
+    }
+    return transcriptRigaConnecting.current
+  }, [])
+
+  transcriptRunEventHandler.current = (envelope) => {
+    const active = activeTranscriptRun.current
+    if (!active || envelope.run_id !== active.runId || (active.sessionId && envelope.session_id !== active.sessionId)) return
+    const raw = envelope.event
+    const pair = typeof raw === 'string' ? [raw, {}] : raw && typeof raw === 'object' ? Object.entries(raw as Record<string, unknown>)[0] ?? ['', {}] : ['', {}]
+    const [kind, value] = pair
+    const payload = value && typeof value === 'object' ? value as Record<string, unknown> : {}
+    const appendActivity = (message: string) => setTranscriptAnalysis((current) => current?.runId === active.runId ? { ...current, activity: [...current.activity, message].slice(-8) } : current)
+    if (kind === 'RunStarted') setTranscriptAnalysis((current) => current?.runId === active.runId ? { ...current, state: 'running' } : current)
+    else if (kind === 'TextDelta' && typeof payload.delta === 'string') setTranscriptAnalysis((current) => current?.runId === active.runId ? { ...current, output: current.output + payload.delta } : current)
+    else if (kind === 'RunCompleted') setTranscriptAnalysis((current) => current?.runId === active.runId ? { ...current, state: 'completed', output: typeof payload.output === 'string' ? payload.output : current.output } : current)
+    else if (kind === 'RunFailed') setTranscriptAnalysis((current) => current?.runId === active.runId ? { ...current, state: 'failed', error: typeof payload.message === 'string' ? payload.message : 'RIGA run failed.' } : current)
+    else if (kind === 'ProviderWarning' && typeof payload.message === 'string') appendActivity(`Provider warning: ${payload.message}`)
+    else if (kind === 'ToolCallStarted') {
+      const call = payload.call && typeof payload.call === 'object' ? payload.call as Record<string, unknown> : {}
+      appendActivity(`Tool activity: ${String(call.name ?? call.tool ?? 'tool call')} started`)
+    } else if (kind === 'ToolResult') appendActivity(`Tool activity: ${JSON.stringify(payload.result ?? payload).slice(0, 240)}`)
+  }
+
+  useEffect(() => () => {
+    transcriptRigaTransport.current?.close()
+    transcriptRigaTransport.current = null
+    transcriptRigaConnecting.current = null
+  }, [])
+
+  useEffect(() => {
+    if (!transcriptEvent) {
+      setLinkedTranscriptSessions([])
+      setTranscriptAnalysis(null)
+      setTranscriptSessionLookupBusy(false)
+      activeTranscriptRun.current = null
+      transcriptAnalysisOperation.current = null
+      return
+    }
+    let mounted = true
+    setTranscriptSessionLookupBusy(true)
+    void (async () => {
+      try {
+        const transport = await ensureTranscriptRigaTransport()
+        const sessions = await findLinkedTranscriptSessions(transport, transcriptEvent.event_id)
+        if (!mounted) return
+        setLinkedTranscriptSessions(sessions)
+        const linked = sessions[sessions.length - 1]
+        const runId = linked?.source_ref?.run_id
+        if (!linked || !runId) return
+        const [history, activeRuns] = await Promise.all([transport.sessionHistory(linked.id), transport.listActiveRuns()])
+        if (!mounted) return
+        const active = activeRuns.some((run) => run.run_id === runId && run.session_id === linked.id)
+        const assistantTurns = history.filter((turn) => turn.role === 'assistant')
+        const output = assistantTurns[assistantTurns.length - 1]?.content ?? ''
+        activeTranscriptRun.current = { eventId: transcriptEvent.event_id, sessionId: linked.id, runId }
+        setTranscriptAnalysis({
+          eventId: transcriptEvent.event_id,
+          sessionId: linked.id,
+          runId,
+          state: active ? 'running' : output ? 'completed' : 'failed',
+          output,
+          error: !active && !output ? 'The linked RIGA session has no retained final response.' : null,
+          activity: [],
+        })
+        if (active) await transport.resumeRun(runId, 0)
+      } catch {
+        if (mounted) setLinkedTranscriptSessions([])
+      } finally {
+        if (mounted) setTranscriptSessionLookupBusy(false)
+      }
+    })()
+    return () => { mounted = false }
+  }, [transcriptEvent?.event_id, ensureTranscriptRigaTransport])
 
   useEffect(() => {
     let mounted = true
@@ -655,10 +816,6 @@ export function NarrativeWorkspace({ view = 'overview', onOpenVideoEpisode, onNi
     const timer = window.setInterval(() => setExtractElapsed(Math.round((Date.now() - startedAt) / 1000)), 1_000)
     return () => window.clearInterval(timer)
   }, [extracting])
-
-  const refreshProviderStatus = useCallback(async () => {
-    try { setProviderStatus(await narrativeApi.providerStatus()) } catch { /* keep the last known state */ }
-  }, [])
 
   const loadEpisodePage = useCallback(async (filters: EpisodeFilters, offset: number, append: boolean) => {
     const requestId = ++episodeRequest.current
@@ -963,29 +1120,70 @@ export function NarrativeWorkspace({ view = 'overview', onOpenVideoEpisode, onNi
   }
 
   const extractClaims = async (event: NipEvent) => {
-    setExtracting(true); setProviderMessage(null); setProviderMessageIsError(false)
+    setExtracting(true); setTranscriptAnalysisBusy(true); setProviderMessage(null); setProviderMessageIsError(false)
+    const operation = transcriptAnalysisOperation.current ?? createTranscriptAnalysisOperation()
+    transcriptAnalysisOperation.current = operation
+    activeTranscriptRun.current = { eventId: event.event_id, runId: operation.runId }
+    setTranscriptAnalysis({ eventId: event.event_id, sessionId: '', runId: operation.runId, state: 'starting', output: '', error: null, activity: [] })
     try {
-      const result = await narrativeApi.extractClaimsFromEvent(event.event_id)
-      setProviderMessage(`${result.claims_count} claim${result.claims_count === 1 ? '' : 's'} and ${result.entity_candidates_count} equity candidate${result.entity_candidates_count === 1 ? '' : 's'} saved from ${result.model}; entity suggestions remain unresolved for human review.`)
-      try { setGraph(await narrativeApi.rebuildNarrativeGraph()) } catch { /* the claims are already committed */ }
-      await load()
+      const source: TranscriptAnalysisSource = {
+        eventId: event.event_id,
+        sourceId: event.source_id,
+        sourceNativeId: event.source_native_id ?? null,
+        contentHash: event.content_hash ?? '',
+        title: event.source_native_id || event.event_id,
+        publishedAt: event.times.published_at,
+        text: readableEventText(event.content_text),
+      }
+      const transport = await ensureTranscriptRigaTransport()
+      const result = await startTranscriptAnalysis(transport, source, operation)
+      activeTranscriptRun.current = { eventId: event.event_id, runId: result.runId, sessionId: result.session.id }
+      setLinkedTranscriptSessions(await findLinkedTranscriptSessions(transport, event.event_id))
+      setTranscriptAnalysis((current) => current?.runId === result.runId
+        ? { ...current, sessionId: result.session.id }
+        : { eventId: event.event_id, sessionId: result.session.id, runId: result.runId, state: 'starting', output: '', error: null, activity: [] })
+      if (result.started) {
+        transcriptAnalysisOperation.current = null
+      } else {
+        const activeRuns = await transport.listActiveRuns()
+        if (activeRuns.some((run) => run.run_id === result.runId && run.session_id === result.session.id)) {
+          setTranscriptAnalysis((current) => current?.runId === result.runId ? { ...current, state: 'running' } : current)
+          await transport.resumeRun(result.runId, 0)
+        } else {
+          const history = await transport.sessionHistory(result.session.id)
+          const assistantTurns = history.filter((turn) => turn.role === 'assistant')
+          const output = assistantTurns[assistantTurns.length - 1]?.content
+          setTranscriptAnalysis((current) => current?.runId === result.runId ? {
+            ...current,
+            state: output ? 'completed' : 'failed',
+            output: output ?? '',
+            error: output ? null : 'The linked RIGA run has no retained final response. Open its trace or start a new analysis.',
+          } : current)
+        }
+      }
     } catch (reason) {
-      // A dead endpoint used to fail silently: the tool did report an error,
-      // but it landed in a sidebar note that is hidden behind the dialog and
-      // easy to miss on a long page. Keep it next to the action and re-read
-      // the provider state so the panel stops claiming extraction is ready.
-      const hint = providerStatus?.provider_type === 'opencode_open_ai_compatible'
-        ? 'The active provider is the OpenCode adapter on 127.0.0.1:8791 — see "How to start the OpenCode adapter" in Extraction provider.'
-        : 'Check that the active provider in the local agent settings is reachable, then retry.'
       setProviderMessageIsError(true)
-      setProviderMessage(`${reason instanceof Error ? reason.message : 'Claim extraction is unavailable.'} ${hint}`)
-      void refreshProviderStatus()
-    } finally { setExtracting(false) }
+      const message = extractionFailureMessage(reason)
+      setProviderMessage(message)
+      setTranscriptAnalysis((current) => current?.runId === operation.runId ? { ...current, state: 'failed', error: message } : current)
+    } finally { setExtracting(false); setTranscriptAnalysisBusy(false) }
+  }
+
+  const cancelTranscriptAnalysis = async () => {
+    if (!transcriptAnalysis || transcriptAnalysis.state !== 'running') return
+    try {
+      const transport = await ensureTranscriptRigaTransport()
+      await transport.cancelRun(transcriptAnalysis.runId)
+      setTranscriptAnalysis((current) => current?.runId === transcriptAnalysis.runId ? { ...current, state: 'cancelled' } : current)
+    } catch (reason) {
+      const message = extractionFailureMessage(reason)
+      setTranscriptAnalysis((current) => current?.runId === transcriptAnalysis.runId ? { ...current, error: message } : current)
+    }
   }
 
   const extractSelectedEvent = async () => {
     if (!selectedEvent) return
-    await extractClaims(selectedEvent)
+    setTranscriptEvent(selectedEvent)
   }
   const openEventById = async (eventId: string) => {
     try {
@@ -1046,7 +1244,7 @@ export function NarrativeWorkspace({ view = 'overview', onOpenVideoEpisode, onNi
             <div><dt>Ledger</dt><dd>{resourceStatus ? `${resourceStatus.event_count} events · ${resourceStatus.claim_count} claims · ${resourceStatus.graph_edge_count} edges` : 'checking…'}</dd></div>
             <div><dt>Scheduler</dt><dd>{resourceStatus ? `every ${resourceStatus.scheduler_interval_seconds / 3600}h · ${resourceStatus.scheduler_state}` : 'checking…'}</dd></div>
             <div><dt>fina-scraper</dt><dd>{scraperStatus ? `lake ${scraperStatus.lake.items} items · ${scraperStatus.lake.entities} entities · ${scraperStatus.lake.claims} claims · max ingested ${formatDate(scraperStatus.lake.max_ingested_at)}` : scraperError ?? 'checking…'}</dd></div>
-            <div><dt>Extraction</dt><dd>{providerStatus ? `${providerStatus.model ?? 'no model'} · ${providerStatus.extraction_state.replace('_', ' ')}` : 'checking…'}</dd></div>
+            <div><dt>Extraction gate</dt><dd>{providerStatus ? `${providerStatus.model ?? 'no model'} · ${providerStatus.extraction_state.replace('_', ' ')}` : 'checking…'}</dd></div>
           </dl>
         </PanelCard>
         <PanelCard title="Views" bodyClassName="narrative-card-body" subtitle="One view, one question · deep-linkable" collapsible={false}>
@@ -1126,10 +1324,10 @@ export function NarrativeWorkspace({ view = 'overview', onOpenVideoEpisode, onNi
             {eventReviewTab === 'transcription' ? <PanelCard title="Transcription activity" bodyClassName="narrative-card-body" subtitle="Every local run, its cached audio, warnings and the exact step that failed" collapsible={false} actions={<Button variant="outline" size="sm" onClick={() => void loadJobs()}><RefreshCw size={12} /> Refresh</Button>}><TranscriptionActivity jobs={jobs.filter((job) => matchesAllFilterWords(searchText(job.job_id, job.title, job.source_id, job.source_native_id, job.state, job.step), eventReviewFilter))} mediaBase={mediaBase} onCancel={(job) => void cancelTranscription(job)} onOpenEvent={(job) => void openRetainedTranscript({ sourceId: job.source_id, sourceNativeId: job.source_native_id, canonicalUrl: job.canonical_url })} onRetryDownload={(job) => void retryTranscriptionDownload(job)} /></PanelCard> : null}
             {eventReviewTab === 'media' ? <PanelCard title="Cached media" bodyClassName="narrative-card-body" subtitle="Local audio/video artifacts · replayed from the NIP cache, nothing leaves this device" collapsible={false}><CachedMediaPanel artifacts={mediaArtifacts} mediaBase={mediaBase} loading={mediaLoading} message={mediaMessage} onRefresh={() => void loadMedia()} onDelete={(artifact) => void deleteMedia(artifact)} /></PanelCard> : null}
           </div>
-{selectedEvent ? <div className="event-detail-popup" role="dialog" aria-modal="false" aria-label="Event detail" data-testid="event-details" data-event-id={selectedEvent.event_id} onPointerDown={startEventDetailDrag} style={{ left: eventDetailFrame.left, top: eventDetailFrame.top, width: eventDetailFrame.width, height: eventDetailFrame.height }}><PanelCard className="h-full" title="Event detail" subtitle="Immutable source observation · drag the header · resize from the lower-right corner" collapsible={false} bodyClassName="event-detail-popup-body" actions={<>{sources.find((source) => source.source_id === selectedEvent.source_id)?.kind === 'podcast' ? <Button variant="outline" size="sm" onClick={() => void transcribeRetainedPodcastEvent(selectedEvent)}><Sparkles size={12} /> Transcribe podcast locally</Button> : null}<Button variant="outline" size="sm" onClick={() => void extractSelectedEvent()} disabled={extracting || providerStatus?.extraction_state !== 'available'}>{extracting ? 'Extracting…' : 'Extract claims + equity entities'}</Button><Button variant="ghost" size="sm" onClick={() => setSelectedEvent(null)}>Close</Button></>}><div className="event-detail">{eventTranscriptionMessage ? <p className="text-[10px] text-muted" role="status" data-testid="event-transcription-status">{eventTranscriptionMessage}</p> : null}<p className="narrative-extraction-hint">Feed acquisition stores the source item or excerpt. A full podcast transcript is a separate local transcription job; transcript text does not appear just because a claim was created.</p>{extracting ? <p className="narrative-extraction-hint" role="status" data-testid="extraction-waiting">Calling the host-selected claim provider — {extractElapsed}s elapsed. Transcript disclosure is limited by the active provider and consent.</p> : null}{providerMessage ? <div className={`narrative-notice ${providerMessageIsError ? 'narrative-notice-error' : 'narrative-notice-success'}`} role={providerMessageIsError ? 'alert' : 'status'} data-testid="extraction-status"><div className="min-w-0 flex-1">{providerMessage}</div>{providerMessageIsError ? <Button variant="outline" size="sm" onClick={() => void refreshProviderStatus()}>Check provider</Button> : null}</div> : null}{capabilities?.features?.claim_extraction !== true && providerStatus?.extraction_state === 'unavailable' ? <p className="narrative-extraction-hint" role="status">No configured claim provider is available. Configure the host-selected provider and grant consent if it is remote.</p> : null}{!providerStatus ? <p className="narrative-extraction-hint" role="status">Provider status is unavailable, so claim extraction is disabled until the host-selected provider status can be verified.</p> : null}{providerStatus?.remote && providerStatus.consent !== 'granted' ? <div className="narrative-notice narrative-notice-warning" role="status" data-testid="event-consent"><ShieldCheck size={16} /><div className="min-w-0 flex-1"><strong>Remote extraction is blocked</strong><p>{providerStatus.disclosure ?? 'Transcript text would leave this device.'}</p><Button className="mt-2" size="sm" disabled={providerBusy} onClick={() => void grantProviderConsent()} data-testid="event-consent-grant"><ShieldCheck size={13} /> {providerBusy ? 'Recording…' : 'Allow remote extraction'}</Button></div></div> : null}<div className="event-detail-banner"><CheckCircle2 size={16} /><span>Source-linked record · content hash <code>{selectedEvent.content_hash.slice(0, 18)}…</code></span></div><h2 className="mt-3 text-base font-semibold text-main">{canonicalEventDetail?.title || selectedEvent.source_native_id || selectedEvent.event_id}</h2><p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-main">{readableEventText(selectedEvent.content_text)}</p><div className="mt-3 evidence-card" data-testid="event-transcript"><div data-testid="event-transcript-state" data-state={canonicalEventDetail?.transcript ? 'native' : 'missing'}>{canonicalEventDetail?.transcript ? 'Native transcript retained' : 'No native transcript stored'}</div><p className="mt-1 whitespace-pre-wrap text-xs text-main" data-testid="event-transcript-content">{canonicalEventDetail?.transcript?.transcript_text || 'No retained native transcript.'}</p>{canonicalEventDetail?.transcript ? <p className="mt-2 text-[10px] text-muted" data-testid="event-transcript-provenance">{canonicalEventDetail.transcript.method} · {canonicalEventDetail.transcript.language || 'language not recorded'} · SHA-256 {canonicalEventDetail.transcript.content_hash} · retained {formatDate(canonicalEventDetail.transcript.transcribed_at)}</p> : null}</div><dl className="narrative-provenance mt-4"><div><dt>Source</dt><dd><a href={selectedEvent.canonical_url || undefined} data-testid="event-source-link">{selectedEvent.source_id}</a></dd></div><div><dt>Canonical event ID</dt><dd><code data-testid="canonical-event-id" className="select-all break-all" title="Select and copy this ID into Video Workspace">{selectedEvent.event_id}</code></dd></div><div><dt>Published</dt><dd>{formatDate(selectedEvent.times.published_at)}</dd></div><div><dt>Captured</dt><dd>{formatDate(selectedEvent.times.captured_at)}</dd></div><div><dt>Ingested</dt><dd>{formatDate(selectedEvent.times.ingested_at)}</dd></div></dl></div></PanelCard><Button size="sm" variant="outline" data-testid="event-back-to-feature-builder" onClick={() => { setSelectedEvent(null); setCanonicalEventDetail(null); setActiveView('workers') }}>Back to feature builder</Button></div> : null}</div>}
+{selectedEvent ? <div className="event-detail-popup" role="dialog" aria-modal="false" aria-label="Event detail" data-testid="event-details" data-event-id={selectedEvent.event_id} onPointerDown={startEventDetailDrag} style={{ left: eventDetailFrame.left, top: eventDetailFrame.top, width: eventDetailFrame.width, height: eventDetailFrame.height }}><PanelCard className="h-full" title="Event detail" subtitle="Immutable source observation · drag the header · resize from the lower-right corner" collapsible={false} bodyClassName="event-detail-popup-body" actions={<>{sources.find((source) => source.source_id === selectedEvent.source_id)?.kind === 'podcast' ? <Button variant="outline" size="sm" onClick={() => void transcribeRetainedPodcastEvent(selectedEvent)}><Sparkles size={12} /> Transcribe podcast locally</Button> : null}<Button variant="outline" size="sm" onClick={() => void extractSelectedEvent()} disabled={extracting}>{extracting ? 'Opening analysis…' : 'Analyze retained transcript with RIGA'}</Button><Button variant="ghost" size="sm" onClick={() => setSelectedEvent(null)}>Close</Button></>}><div className="event-detail">{eventTranscriptionMessage ? <p className="text-[10px] text-muted" role="status" data-testid="event-transcription-status">{eventTranscriptionMessage}</p> : null}<p className="narrative-extraction-hint">Feed acquisition stores the source item or excerpt. A full podcast transcript is a separate local transcription job; transcript text does not appear just because a claim was created.</p>{extracting ? <p className="narrative-extraction-hint" role="status" data-testid="extraction-waiting">Opening transcript-only RIGA analysis — {extractElapsed}s elapsed.</p> : null}{providerMessage ? <div className={`narrative-notice ${providerMessageIsError ? 'narrative-notice-error' : 'narrative-notice-success'}`} role={providerMessageIsError ? 'alert' : 'status'} data-testid="extraction-status"><div className="min-w-0 flex-1">{providerMessage}</div></div> : null}<div className="event-detail-banner"><CheckCircle2 size={16} /><span>Source-linked record · content hash <code>{formatContentHashPreview(selectedEvent.content_hash, 18)}…</code></span></div><h2 className="mt-3 text-base font-semibold text-main">{canonicalEventDetail?.title || selectedEvent.source_native_id || selectedEvent.event_id}</h2><p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-main">{readableEventText(selectedEvent.content_text)}</p><div className="mt-3 evidence-card" data-testid="event-transcript"><div data-testid="event-transcript-state" data-state={canonicalEventDetail?.transcript ? 'native' : 'missing'}>{canonicalEventDetail?.transcript ? 'Native transcript retained' : 'No native transcript stored'}</div><p className="mt-1 whitespace-pre-wrap text-xs text-main" data-testid="event-transcript-content">{canonicalEventDetail?.transcript?.transcript_text || 'No retained native transcript.'}</p>{canonicalEventDetail?.transcript ? <p className="mt-2 text-[10px] text-muted" data-testid="event-transcript-provenance">{canonicalEventDetail.transcript.method} · {canonicalEventDetail.transcript.language || 'language not recorded'} · SHA-256 {canonicalEventDetail.transcript.content_hash} · retained {formatDate(canonicalEventDetail.transcript.transcribed_at)}</p> : null}</div><dl className="narrative-provenance mt-4"><div><dt>Source</dt><dd><a href={selectedEvent.canonical_url || undefined} data-testid="event-source-link">{selectedEvent.source_id}</a></dd></div><div><dt>Canonical event ID</dt><dd><code data-testid="canonical-event-id" className="select-all break-all" title="Select and copy this ID into Video Workspace">{selectedEvent.event_id}</code></dd></div><div><dt>Published</dt><dd>{formatDate(selectedEvent.times.published_at)}</dd></div><div><dt>Captured</dt><dd>{formatDate(selectedEvent.times.captured_at)}</dd></div><div><dt>Ingested</dt><dd>{formatDate(selectedEvent.times.ingested_at)}</dd></div></dl></div></PanelCard><Button size="sm" variant="outline" data-testid="event-back-to-feature-builder" onClick={() => { setSelectedEvent(null); setCanonicalEventDetail(null); setActiveView('workers') }}>Back to feature builder</Button></div> : null}</div>}
       </main>
     </div>
-    {transcriptEvent ? <TranscriptDialog event={transcriptEvent} busy={extracting} status={extracting ? `Calling the host-selected claim provider — ${extractElapsed}s elapsed.` : providerMessage} statusIsError={providerMessageIsError} extractionAvailable={providerStatus?.extraction_state === 'available'} onClose={() => setTranscriptEvent(null)} onExtract={() => void extractClaims(transcriptEvent)} onOpenInList={() => { selectEvent(transcriptEvent); setTranscriptEvent(null); setActiveView('overview') }} /> : null}
+    {transcriptEvent ? <TranscriptDialog event={transcriptEvent} busy={transcriptAnalysisBusy} lookupBusy={transcriptSessionLookupBusy} status={providerMessage} statusIsError={providerMessageIsError} extractionAvailable onClose={() => setTranscriptEvent(null)} onExtract={() => void extractClaims(transcriptEvent)} onOpenInList={() => { selectEvent(transcriptEvent); setTranscriptEvent(null); setActiveView('overview') }} analysis={transcriptAnalysis?.eventId === transcriptEvent.event_id ? transcriptAnalysis : null} linkedSessions={linkedTranscriptSessions} provider={transcriptRigaProvider} onOpenRun={rigaOpenSession} onCancelRun={() => void cancelTranscriptAnalysis()} /> : null}
     {confirmDialog}
   </div>
 }

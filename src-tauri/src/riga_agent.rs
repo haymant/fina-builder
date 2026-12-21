@@ -83,6 +83,26 @@ pub async fn riga_create_session(
 }
 
 #[tauri::command]
+pub async fn riga_update_session_profile(
+    service: State<'_, IpcService>,
+    session_id: String,
+    scenario: riga_kernel::state::Scenario,
+    overrides: riga_kernel::state::SessionProfileOverrides,
+) -> Result<riga_kernel::state::Session, String> {
+    service
+        .update_session_profile(&session_id, scenario, overrides)
+        .await
+}
+
+#[tauri::command]
+pub async fn riga_session_profile_preview(
+    service: State<'_, IpcService>,
+    session_id: String,
+) -> Result<riga_server::ws::SessionProfilePreview, String> {
+    service.session_profile_preview(&session_id).await
+}
+
+#[tauri::command]
 pub async fn riga_session_history(
     service: State<'_, IpcService>,
     session_id: String,
@@ -312,7 +332,7 @@ pub async fn riga_start_run(
     session_id: String,
     prompt: String,
 ) -> Result<(), String> {
-    let events = service.start_run(run_id, session_id, prompt).await?;
+    let events = service.start_run(run_id, session_id, prompt, None).await?;
     tauri::async_runtime::spawn(forward_events(app, events));
     Ok(())
 }

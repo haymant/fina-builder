@@ -1,0 +1,124 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import {
+  findLinkedTranscriptSessions,
+  startTranscriptAnalysis,
+  type TranscriptAnalysisSession,
+  type TranscriptAnalysisSource,
+  type TranscriptAnalysisTransport,
+} from '../rigaTranscriptAnalysis'
+
+const source: TranscriptAnalysisSource = {
+  eventId: 'canonical-transcript-event-42',
+  sourceId: 'market-podcast',
+  sourceNativeId: 'episode-42',
+  contentHash: 'sha256:transcript-42',
+  title: 'Rates and inflation outlook',
+  publishedAt: '2026-11-15T12:00:00Z',
+  text: 'Rates remain restrictive until inflation cools.',
+}
+
+function fakeTransport() {
+  const sessions: TranscriptAnalysisSession[] = []
+  const history = new Map<string, Array<{ role: string; content: string }>>()
+  const journals = new Map<string, Array<Record<string, unknown>>>()
+  const createSession = vi.fn(async (request: Parameters<TranscriptAnalysisTransport['createSession']>[0]) => {
+    const key = `${request.source_ref.workflow}:${request.source_ref.transcript_id}:${request.source_ref.operation_id}`
+    const existing = sessions.find((session) => `${session.source_ref?.workflow}:${session.source_ref?.transcript_id}:${session.source_ref?.operation_id}` === key)
+    if (existing) {
+      if (existing.source_ref?.run_id !== request.source_ref.run_id) throw new Error('operation id was reused for another run')
+      return existing
+    }
+    const session: TranscriptAnalysisSession = {
+      id: `riga-session-${sessions.length + 1}`,
+      title: request.title,
+      scenario: request.scenario,
+      source_ref: request.source_ref,
+    }
+    sessions.push(session)
+    history.set(session.id, [])
+    return session
+  })
+  const updateSessionProfile = vi.fn(async () => undefined)
+  const startRun = vi.fn(async (runId: string, sessionId: string, prompt: string, scenario: 'transcript_analysis') => {
+    if (scenario !== 'transcript_analysis') throw new Error('wrong scenario')
+    const output = 'Summary: policy remains restrictive. Evidence: “Rates remain restrictive until inflation cools.”'
+    history.get(sessionId)!.push({ role: 'user', content: prompt }, { role: 'assistant', content: output })
+    journals.set(runId, [
+      { RunStarted: null },
+      { TextDelta: { delta: output } },
+      { RunCompleted: { output } },
+    ])
+  })
+  const transport: TranscriptAnalysisTransport = {
+    connect: vi.fn(async () => undefined),
+    close: vi.fn(),
+    listSessions: vi.fn(async () => [...sessions]),
+    createSession,
+    updateSessionProfile,
+    sessionHistory: vi.fn(async (sessionId: string) => [...(history.get(sessionId) ?? [])]),
+    startRun,
+    listActiveRuns: vi.fn(async () => []),
+    resumeRun: vi.fn(async () => undefined),
+    cancelRun: vi.fn(async () => undefined),
+  }
+  return { transport, sessions, history, journals, createSession, updateSessionProfile, startRun }
+}
+
+describe('RIGA transcript analysis orchestration', () => {
+  it('creates a provenance-linked transcript_analysis session with no tools and persists the result/event trace', async () => {
+    const fake = fakeTransport()
+    const operation = { operationId: 'operation-42', runId: 'run-42' }
+    const result = await startTranscriptAnalysis(fake.transport, source, operation)
+
+    expect(result.started).toBe(true)
+    expect(result.session.scenario).toBe('transcript_analysis')
+    expect(result.session.source_ref).toEqual({
+      workflow: 'narrative',
+      source_id: source.sourceId,
+      source_native_id: source.sourceNativeId,
+      transcript_id: source.eventId,
+      content_hash: source.contentHash,
+      operation_id: operation.operationId,
+      run_id: operation.runId,
+    })
+    expect(fake.updateSessionProfile).toHaveBeenCalledWith(result.session.id, 'transcript_analysis', expect.objectContaining({ allowed_tools: [] }))
+    expect(fake.startRun).toHaveBeenCalledWith(operation.runId, result.session.id, result.prompt, 'transcript_analysis')
+    expect(result.prompt).toContain(source.eventId)
+    expect(result.prompt).toContain(source.contentHash)
+    expect(result.prompt).toContain(source.sourceNativeId)
+    expect(result.prompt).toContain(source.text)
+    expect(result.prompt).not.toMatch(/worktree|\/Users\/|workspace|MCP schema|coding agent/i)
+    expect(await fake.transport.sessionHistory(result.session.id)).toEqual([
+      { role: 'user', content: result.prompt },
+      { role: 'assistant', content: 'Summary: policy remains restrictive. Evidence: “Rates remain restrictive until inflation cools.”' },
+    ])
+    expect(fake.journals.get(operation.runId)).toEqual([
+      { RunStarted: null },
+      { TextDelta: { delta: 'Summary: policy remains restrictive. Evidence: “Rates remain restrictive until inflation cools.”' } },
+      { RunCompleted: { output: 'Summary: policy remains restrictive. Evidence: “Rates remain restrictive until inflation cools.”' } },
+    ])
+  })
+
+  it('reuses the same linked session on retry/reopen and never starts the same run twice', async () => {
+    const fake = fakeTransport()
+    const operation = { operationId: 'stable-operation', runId: 'stable-run' }
+    const first = await startTranscriptAnalysis(fake.transport, source, operation)
+    const reopened = await startTranscriptAnalysis(fake.transport, source, operation)
+
+    expect(reopened.session.id).toBe(first.session.id)
+    expect(reopened.started).toBe(false)
+    expect(fake.createSession).toHaveBeenCalledTimes(2)
+    expect(fake.sessions).toHaveLength(1)
+    expect(fake.startRun).toHaveBeenCalledTimes(1)
+    expect(await findLinkedTranscriptSessions(fake.transport, source.eventId)).toEqual([first.session])
+  })
+
+  it('keeps the transcript feature off direct provider and legacy NIP extraction calls', () => {
+    const helperSource = readFileSync(resolve(process.cwd(), 'src/features/narrative/rigaTranscriptAnalysis.ts'), 'utf8')
+    const featureSource = readFileSync(resolve(process.cwd(), 'src/features/narrative/components/NarrativeWorkspace.tsx'), 'utf8')
+    expect(featureSource).not.toContain('narrativeApi.extractClaimsFromEvent')
+    expect(helperSource).not.toMatch(/OpenCode|OpenAI|createOpenAI|fetch\s*\(/i)
+  })
+})
