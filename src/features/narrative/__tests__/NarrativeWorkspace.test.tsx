@@ -11,6 +11,7 @@ const narrativeApiMock = vi.hoisted(() => ({
   resourceStatus: vi.fn(), extractionStatus: vi.fn(), listNarrativeGraph: vi.fn(),
   providerStatus: vi.fn(), listPodcastTranscriptionJobs: vi.fn(), asrStatus: vi.fn(),
   extractClaimsFromEvent: vi.fn(), listNipEntities: vi.fn(), listNipEntityMentions: vi.fn(),
+  reviewNipClaim: vi.fn(), reviewNipEntityMention: vi.fn(),
   findPodcastEpisodeEvent: vi.fn(), startPodcastTranscription: vi.fn(),
   listMediaArtifacts: vi.fn(), listEpisodePage: vi.fn(), rebuildNarrativeClusters: vi.fn(),
   rebuildNarrativeGraph: vi.fn(), refreshDuePodcastFeeds: vi.fn(),
@@ -39,7 +40,7 @@ const rigaTransportMock = vi.hoisted(() => {
   })
   const updateSessionProfile = vi.fn(async () => undefined)
   const startRun = vi.fn(async (runId: string, sessionId: string, prompt: string) => {
-    const output = 'Transcript result: restrictive policy, supported by the retained quote.'
+    const output = JSON.stringify({ summary: 'Transcript result: restrictive policy, supported by the retained quote.', claims: [], entities: [], limitations: [] })
     histories.get(sessionId)?.push({ role: 'user', content: prompt }, { role: 'assistant', content: output })
     const emit = (sequence: number, event: Record<string, unknown>) => listeners?.onEvent?.({ session_id: sessionId, run_id: runId, event_id: `event-${sequence}`, event })
     listeners?.onProviderConfigured?.('', 'fixture-model', 'low', 'remote', 'responses', '', 'provider-fixture')
@@ -619,6 +620,7 @@ describe('claim extraction feedback', () => {
 
     const result = await screen.findByTestId('riga-transcript-result')
     expect(result.textContent).toContain('Transcript result')
+    expect(screen.getByTestId('riga-transcript-json-status')).toHaveTextContent('Valid structured JSON')
     expect(screen.getByTestId('riga-transcript-provider')).toHaveTextContent('provider-fixture · fixture-model')
     expect(screen.getByText('Provider warning: Using the configured fallback route.')).toBeTruthy()
     expect(rigaTransportMock.createSession).toHaveBeenCalledWith(expect.objectContaining({
@@ -636,6 +638,56 @@ describe('claim extraction feedback', () => {
     expect(await screen.findByTestId('riga-transcript-result')).toHaveTextContent('Transcript result')
     expect(rigaTransportMock.sessions).toHaveLength(1)
     expect(rigaTransportMock.startRun).toHaveBeenCalledTimes(1)
+  })
+
+  it('runs NIP extraction only on explicit request and links created drafts to human review queues', async () => {
+    stubWorkspaceApi()
+    narrativeApiMock.providerStatus.mockResolvedValue({
+      configured: true,
+      bridge_state: 'ready',
+      provider_kind: 'open_ai_compatible',
+      provider_id: 'provider-fixture',
+      model: 'fixture-model',
+      reasoning_effort: null,
+      provider_api: 'responses',
+      provider_type: 'open_ai_compatible',
+      remote: false,
+      consent: 'not_required',
+      consent_recorded_at: null,
+      disclosure: null,
+      extraction_state: 'available',
+      warnings: [],
+    } satisfies NipProviderStatus)
+    narrativeApiMock.extractClaimsFromEvent.mockResolvedValue({
+      extraction_run_id: 'extract-run-42',
+      model: 'fixture-model',
+      claims_count: 2,
+      entity_candidates_count: 1,
+      entity_candidates_require_review: true,
+    })
+    render(<NarrativeWorkspace />)
+    fireEvent.click(screen.getByTestId('event-review-tab-events'))
+    fireEvent.click(await screen.findByText('episode-1', {}, { timeout: 5000 }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Analyze retained transcript with RIGA' }))
+
+    const extractionButton = await screen.findByRole('button', { name: 'Extract claims & entities for review' })
+    await waitFor(() => expect(extractionButton).not.toBeDisabled())
+    expect(narrativeApiMock.extractClaimsFromEvent).not.toHaveBeenCalled()
+    fireEvent.click(extractionButton)
+
+    const result = await screen.findByTestId('nip-review-draft-result')
+    expect(narrativeApiMock.extractClaimsFromEvent).toHaveBeenCalledWith(event.event_id)
+    expect(result.textContent).toContain('2 claim drafts')
+    expect(result.textContent).toContain('1 entity candidate')
+    expect(result.textContent).toContain('no review decisions recorded')
+    expect(screen.getByRole('button', { name: 'Review claims' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Resolve entity candidates' })).toBeTruthy()
+    expect(narrativeApiMock.reviewNipClaim).not.toHaveBeenCalled()
+    expect(narrativeApiMock.reviewNipEntityMention).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Review claims' }))
+    expect(screen.getByTestId('nav-claims')).toHaveClass('is-active')
+    expect(screen.queryByTestId('transcript-dialog')).toBeNull()
   })
 
   it('shows RIGA failures inside the transcript dialog as alerts', () => {

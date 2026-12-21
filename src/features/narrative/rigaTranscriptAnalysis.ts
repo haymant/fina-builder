@@ -59,12 +59,166 @@ export type TranscriptAnalysisResult = {
   prompt: string
 }
 
+export type TranscriptAnalysisClaimCandidate = {
+  claim_text: string
+  speaker_or_author: string | null
+  event_id: string
+  quote: string
+  basis: "explicit" | "inference"
+  confidence: number
+  caveat: string | null
+}
+
+export type TranscriptAnalysisEntityCandidate = {
+  surface_form: string
+  entity_type: "company" | "security" | "person" | "product" | "theme" | "index" | "other"
+  canonical_name_hint: string | null
+  ticker_hint: string | null
+  event_id: string
+  quote: string
+}
+
+export type TranscriptAnalysisOutput = {
+  summary: string
+  claims: TranscriptAnalysisClaimCandidate[]
+  entities: TranscriptAnalysisEntityCandidate[]
+  limitations: string[]
+}
+
+export type TranscriptAnalysisParseResult =
+  | { ok: true; value: TranscriptAnalysisOutput }
+  | { ok: false; error: string }
+
+export const TRANSCRIPT_ANALYSIS_RESPONSE_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["summary", "claims", "entities", "limitations"],
+  properties: {
+    summary: { type: "string" },
+    claims: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["claim_text", "speaker_or_author", "event_id", "quote", "basis", "confidence", "caveat"],
+        properties: {
+          claim_text: { type: "string" },
+          speaker_or_author: { type: ["string", "null"] },
+          event_id: { type: "string" },
+          quote: { type: "string" },
+          basis: { type: "string", enum: ["explicit", "inference"] },
+          confidence: { type: "number", minimum: 0, maximum: 1 },
+          caveat: { type: ["string", "null"] },
+        },
+      },
+    },
+    entities: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["surface_form", "entity_type", "canonical_name_hint", "ticker_hint", "event_id", "quote"],
+        properties: {
+          surface_form: { type: "string" },
+          entity_type: { type: "string", enum: ["company", "security", "person", "product", "theme", "index", "other"] },
+          canonical_name_hint: { type: ["string", "null"] },
+          ticker_hint: { type: ["string", "null"] },
+          event_id: { type: "string" },
+          quote: { type: "string" },
+        },
+      },
+    },
+    limitations: { type: "array", items: { type: "string" } },
+  },
+} as const
+
 const transcriptInstructions = [
   "Analyze only the retained transcript and source metadata supplied in this session.",
   "Do not use a code workspace, external sources, or tools. Separate explicit statements from interpretation.",
-  "For every candidate claim, quote the exact supporting words and cite the transcript event ID; identify uncertainty and avoid inventing facts or tickers.",
-  "Return a concise summary, evidence-linked claim candidates, unresolved entity candidates, and limitations. This is an analysis draft, not an approved or committed NIP claim record.",
-].join(" ")
+  "For every candidate claim, quote an exact contiguous substring from the transcript and cite the exact Transcript event ID. Identify uncertainty and avoid inventing facts or tickers.",
+  "Return exactly one valid JSON object: no Markdown fences, headings, or prose outside the object. Use empty arrays when there are no supported candidates; do not invent candidates to fill the schema.",
+  "This is an analysis draft, not an approved or committed NIP claim record. The JSON Schema for the required response is:",
+  JSON.stringify(TRANSCRIPT_ANALYSIS_RESPONSE_SCHEMA, null, 2),
+  "Illustrative JSON sample (replace every placeholder with transcript-backed content; event_id must equal the supplied Transcript event ID):",
+  '{"summary":"A concise transcript-only summary.","claims":[{"claim_text":"A concise evidence-backed proposition.","speaker_or_author":null,"event_id":"exact transcript event ID","quote":"An exact contiguous quote from the retained transcript.","basis":"explicit","confidence":0.75,"caveat":null}],"entities":[{"surface_form":"Exact entity mention","entity_type":"company","canonical_name_hint":null,"ticker_hint":null,"event_id":"exact transcript event ID","quote":"An exact contiguous quote containing the mention."}],"limitations":[]}',
+].join("\n\n")
+
+export function parseTranscriptAnalysisOutput(
+  raw: string,
+  source: Pick<TranscriptAnalysisSource, "eventId" | "text">,
+): TranscriptAnalysisParseResult {
+  const trimmed = raw.trim()
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(fenced?.[1] ?? trimmed)
+  } catch {
+    return { ok: false, error: "The model response is not valid JSON." }
+  }
+  if (!isRecord(parsed) || typeof parsed.summary !== "string" || !Array.isArray(parsed.claims) || !Array.isArray(parsed.entities) || !isStringArray(parsed.limitations)) {
+    return { ok: false, error: "The JSON does not match the required summary/claims/entities/limitations shape." }
+  }
+
+  const claims: TranscriptAnalysisClaimCandidate[] = []
+  for (const value of parsed.claims) {
+    if (!isRecord(value)
+      || !isNonEmptyString(value.claim_text)
+      || !isNullableString(value.speaker_or_author)
+      || value.event_id !== source.eventId
+      || !isExactQuote(value.quote, source.text)
+      || (value.basis !== "explicit" && value.basis !== "inference")
+      || typeof value.confidence !== "number"
+      || !Number.isFinite(value.confidence)
+      || value.confidence < 0
+      || value.confidence > 1
+      || !isNullableString(value.caveat)) {
+      return { ok: false, error: "A claim candidate has an invalid event ID, confidence, required field, or quote not present in the retained transcript." }
+    }
+    claims.push({
+      claim_text: value.claim_text,
+      speaker_or_author: value.speaker_or_author,
+      event_id: value.event_id,
+      quote: value.quote,
+      basis: value.basis,
+      confidence: value.confidence,
+      caveat: value.caveat,
+    })
+  }
+
+  const entities: TranscriptAnalysisEntityCandidate[] = []
+  const entityTypes = new Set(["company", "security", "person", "product", "theme", "index", "other"])
+  for (const value of parsed.entities) {
+    if (!isRecord(value)
+      || !isNonEmptyString(value.surface_form)
+      || typeof value.entity_type !== "string"
+      || !entityTypes.has(value.entity_type)
+      || !isNullableString(value.canonical_name_hint)
+      || !isNullableString(value.ticker_hint)
+      || value.event_id !== source.eventId
+      || !isExactQuote(value.quote, source.text)
+      || !value.quote.includes(value.surface_form)) {
+      return { ok: false, error: "An entity candidate has an invalid event ID, entity type, required field, or quote not present in the retained transcript." }
+    }
+    entities.push({
+      surface_form: value.surface_form,
+      entity_type: value.entity_type as TranscriptAnalysisEntityCandidate["entity_type"],
+      canonical_name_hint: value.canonical_name_hint,
+      ticker_hint: value.ticker_hint,
+      event_id: value.event_id,
+      quote: value.quote,
+    })
+  }
+
+  return {
+    ok: true,
+    value: {
+      summary: parsed.summary,
+      claims,
+      entities,
+      limitations: parsed.limitations,
+    },
+  }
+}
 
 export function createTranscriptAnalysisOperation(): TranscriptAnalysisOperation {
   const id = newId()
@@ -86,7 +240,7 @@ export function buildTranscriptAnalysisPrompt(source: TranscriptAnalysisSource):
     `Transcript event ID: ${source.eventId}`,
     `Content SHA-256: ${source.contentHash}`,
     source.publishedAt ? `Published at: ${source.publishedAt}` : null,
-    "Use the transcript text below as the sole evidence. Preserve exact quotes and distinguish fact from inference.",
+    "Use the transcript text below as the sole evidence. Preserve exact quotes and distinguish fact from inference. Return the JSON object required by the transcript-analysis system instructions; every candidate event_id must exactly match the Transcript event ID above.",
     "<retained_transcript>",
     text,
     "</retained_transcript>",
@@ -140,6 +294,26 @@ export async function startTranscriptAnalysis(
     await transport.startRun(operation.runId, session.id, prompt, "transcript_analysis")
   }
   return { session, runId: operation.runId, started: !alreadyStarted, prompt }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0
+}
+
+function isNullableString(value: unknown): value is string | null {
+  return value === null || typeof value === "string"
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string")
+}
+
+function isExactQuote(value: unknown, text: string): value is string {
+  return isNonEmptyString(value) && text.includes(value)
 }
 
 function newId(): string {

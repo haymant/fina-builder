@@ -29,7 +29,7 @@ import { TimelineView } from './TimelineView'
 import { EntitiesView } from './EntitiesView'
 import { ThesisView } from './ThesisView'
 import { useConfirm } from '../../workspace/components/useConfirm'
-import { createTranscriptAnalysisOperation, findLinkedTranscriptSessions, startTranscriptAnalysis, type TranscriptAnalysisOperation, type TranscriptAnalysisSession, type TranscriptAnalysisSource, type TranscriptAnalysisTransport } from '../rigaTranscriptAnalysis'
+import { createTranscriptAnalysisOperation, findLinkedTranscriptSessions, parseTranscriptAnalysisOutput, startTranscriptAnalysis, type TranscriptAnalysisOperation, type TranscriptAnalysisSession, type TranscriptAnalysisSource, type TranscriptAnalysisTransport } from '../rigaTranscriptAnalysis'
 import './narrative.css'
 
 const narrativeApi = narrativeRepository.nip
@@ -37,6 +37,8 @@ const scraperApi = narrativeRepository.scraper
 
 type TranscriptRunEnvelope = { session_id: string; run_id: string; event: unknown }
 type TranscriptRunView = { eventId: string; sessionId: string; runId: string; state: 'starting' | 'running' | 'completed' | 'failed' | 'cancelled'; output: string; error: string | null; activity: string[] }
+type TranscriptReviewDraftResult = { eventId: string; extractionRunId: string; model: string; claimsCount: number; entityCandidatesCount: number }
+type TranscriptReviewDraftStatus = { eventId: string; message: string; isError: boolean }
 type RigaProviderView = { providerId: string | null; model: string }
 
 function isTauriRuntime(): boolean {
@@ -392,7 +394,10 @@ function EventRow({ event, onOpen }: { event: NipEvent; onOpen: () => void }) {
   )
 }
 
-export function TranscriptDialog({ event, busy, status, statusIsError = false, extractionAvailable, onClose, onExtract, onOpenInList, analysis = null, linkedSessions = [], provider = null, onOpenRun, onCancelRun, lookupBusy = false }: { event: NipEvent; busy: boolean; status: string | null; statusIsError?: boolean; extractionAvailable: boolean; onClose: () => void; onExtract: () => void; onOpenInList: () => void; analysis?: TranscriptRunView | null; linkedSessions?: TranscriptAnalysisSession[]; provider?: RigaProviderView | null; onOpenRun?: (sessionId: string, runId: string) => void; onCancelRun?: () => void; lookupBusy?: boolean }) {
+export function TranscriptDialog({ event, busy, status, statusIsError = false, extractionAvailable, onClose, onExtract, onOpenInList, analysis = null, linkedSessions = [], provider = null, onOpenRun, onCancelRun, lookupBusy = false, reviewDraftBusy = false, reviewDraftAvailable = false, reviewDraftStatus = null, reviewDraftResult = null, onCreateReviewDrafts, onOpenClaims, onOpenEntities }: { event: NipEvent; busy: boolean; status: string | null; statusIsError?: boolean; extractionAvailable: boolean; onClose: () => void; onExtract: () => void; onOpenInList: () => void; analysis?: TranscriptRunView | null; linkedSessions?: TranscriptAnalysisSession[]; provider?: RigaProviderView | null; onOpenRun?: (sessionId: string, runId: string) => void; onCancelRun?: () => void; lookupBusy?: boolean; reviewDraftBusy?: boolean; reviewDraftAvailable?: boolean; reviewDraftStatus?: TranscriptReviewDraftStatus | null; reviewDraftResult?: TranscriptReviewDraftResult | null; onCreateReviewDrafts?: () => void; onOpenClaims?: () => void; onOpenEntities?: () => void }) {
+  const parsedOutput = analysis?.output
+    ? parseTranscriptAnalysisOutput(analysis.output, { eventId: event.event_id, text: readableEventText(event.content_text) })
+    : null
   useEffect(() => {
     const handleKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
     window.addEventListener('keydown', handleKey)
@@ -422,10 +427,22 @@ export function TranscriptDialog({ event, busy, status, statusIsError = false, e
             {analysis.state === 'running' && onCancelRun ? <Button variant="outline" size="sm" onClick={onCancelRun}>Cancel RIGA run</Button> : null}
             {analysis.activity.length ? <div><p className="text-[10px] font-semibold text-main">Events and tool activity</p><ul className="mt-1 space-y-1 text-[10px] text-muted">{analysis.activity.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul></div> : null}
             {analysis.error ? <p className="text-[11px] text-amber-700" role="alert">{analysis.error}</p> : null}
-            {analysis.output ? <div><p className="text-[10px] font-semibold text-main">Final result</p><pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap text-xs text-main" data-testid="riga-transcript-result">{analysis.output}</pre></div> : null}
+            {analysis.output ? <div>
+              <p className="text-[10px] font-semibold text-main">Final result</p>
+              {parsedOutput?.ok
+                ? <p className="mt-1 text-[10px] text-muted" data-testid="riga-transcript-json-status">Valid structured JSON · {parsedOutput.value.claims.length} claim candidates · {parsedOutput.value.entities.length} entity candidates</p>
+                : <p className="mt-1 text-[10px] text-amber-700" role="alert" data-testid="riga-transcript-json-error">{parsedOutput?.error ?? 'The result is not valid structured JSON.'} Raw provider response is preserved below.</p>}
+              <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap text-xs text-main" data-testid="riga-transcript-result">{parsedOutput?.ok ? JSON.stringify(parsedOutput.value, null, 2) : analysis.output}</pre>
+            </div> : null}
           </div> : null}
           {linkedSessions.length ? <div className="mt-3"><p className="text-[10px] font-semibold text-main">Existing linked analysis sessions</p><div className="mt-1 flex flex-wrap gap-2">{linkedSessions.map((session) => session.source_ref?.run_id ? <Button key={session.id} variant="outline" size="sm" onClick={() => onOpenRun?.(session.id, session.source_ref!.run_id)}>Reopen RIGA trace · {session.id.slice(0, 12)}</Button> : null)}</div></div> : null}
         </section>
+        {onCreateReviewDrafts ? <section className="mt-3 rounded border border-current/10 p-3" aria-label="NIP claims and entity review drafts" data-testid="nip-review-draft-handoff">
+          <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="eyebrow">Canonical NIP review drafts</p><p className="mt-1 text-[10px] text-muted">Separate from the RIGA JSON analysis. This explicit extraction action creates evidence-checked NIP claim and entity candidates; it does not accept claims or resolve entities.</p></div><Button size="sm" disabled={reviewDraftBusy || !reviewDraftAvailable} onClick={onCreateReviewDrafts}>{reviewDraftBusy ? 'Creating review drafts…' : 'Extract claims & entities for review'}</Button></div>
+          {!reviewDraftAvailable ? <p className="mt-2 text-[10px] text-amber-700" role="status">NIP extraction is unavailable or awaiting provider consent. Check the Extraction provider status before running it.</p> : null}
+          {reviewDraftStatus ? <p className={`mt-2 text-[10px] ${reviewDraftStatus.isError ? 'text-amber-700' : 'text-muted'}`} role={reviewDraftStatus.isError ? 'alert' : 'status'}>{reviewDraftStatus.message}</p> : null}
+          {reviewDraftResult ? <div className="mt-2" data-testid="nip-review-draft-result"><p className="text-[10px] text-main">Extraction run <code>{reviewDraftResult.extractionRunId}</code> · {reviewDraftResult.model} · {reviewDraftResult.claimsCount} claim draft{reviewDraftResult.claimsCount === 1 ? '' : 's'} · {reviewDraftResult.entityCandidatesCount} entity candidate{reviewDraftResult.entityCandidatesCount === 1 ? '' : 's'} · no review decisions recorded</p><div className="mt-2 flex flex-wrap gap-2">{reviewDraftResult.claimsCount > 0 && onOpenClaims ? <Button variant="outline" size="sm" onClick={onOpenClaims}>Review claims</Button> : null}{reviewDraftResult.entityCandidatesCount > 0 && onOpenEntities ? <Button variant="outline" size="sm" onClick={onOpenEntities}>Resolve entity candidates</Button> : null}</div></div> : null}
+        </section> : null}
         {status ? <p className={`narrative-dialog-status${statusIsError ? ' is-error' : ''}`} role={statusIsError ? 'alert' : 'status'}>{status}</p> : null}
       </div>
     </div>
@@ -619,6 +636,9 @@ export function NarrativeWorkspace({ view = 'overview', onOpenVideoEpisode, onNi
   const [transcriptRigaProvider, setTranscriptRigaProvider] = useState<RigaProviderView | null>(null)
   const [transcriptAnalysisBusy, setTranscriptAnalysisBusy] = useState(false)
   const [transcriptSessionLookupBusy, setTranscriptSessionLookupBusy] = useState(false)
+  const [transcriptReviewDraftBusy, setTranscriptReviewDraftBusy] = useState(false)
+  const [transcriptReviewDraftResult, setTranscriptReviewDraftResult] = useState<TranscriptReviewDraftResult | null>(null)
+  const [transcriptReviewDraftStatus, setTranscriptReviewDraftStatus] = useState<TranscriptReviewDraftStatus | null>(null)
   const transcriptRigaTransport = useRef<TranscriptAnalysisTransport | null>(null)
   const transcriptRigaConnecting = useRef<Promise<TranscriptAnalysisTransport> | null>(null)
   const activeTranscriptRun = useRef<{ eventId: string; runId: string; sessionId?: string } | null>(null)
@@ -1169,6 +1189,34 @@ export function NarrativeWorkspace({ view = 'overview', onOpenVideoEpisode, onNi
     } finally { setExtracting(false); setTranscriptAnalysisBusy(false) }
   }
 
+  const extractNipReviewDrafts = async (event: NipEvent) => {
+    if (transcriptReviewDraftBusy) return
+    setTranscriptReviewDraftBusy(true)
+    setTranscriptReviewDraftResult(null)
+    setTranscriptReviewDraftStatus(null)
+    try {
+      const extraction = await narrativeApi.extractClaimsFromEvent(event.event_id)
+      const result: TranscriptReviewDraftResult = {
+        eventId: event.event_id,
+        extractionRunId: extraction.extraction_run_id,
+        model: extraction.model,
+        claimsCount: extraction.claims_count,
+        entityCandidatesCount: extraction.entity_candidates_count,
+      }
+      setTranscriptReviewDraftResult(result)
+      setTranscriptReviewDraftStatus({
+        eventId: event.event_id,
+        message: `Created ${result.claimsCount} claim draft${result.claimsCount === 1 ? '' : 's'} and ${result.entityCandidatesCount} entity candidate${result.entityCandidatesCount === 1 ? '' : 's'} for human review. Nothing was accepted or resolved.`,
+        isError: false,
+      })
+      void load()
+    } catch (reason) {
+      setTranscriptReviewDraftStatus({ eventId: event.event_id, message: extractionFailureMessage(reason), isError: true })
+    } finally {
+      setTranscriptReviewDraftBusy(false)
+    }
+  }
+
   const cancelTranscriptAnalysis = async () => {
     if (!transcriptAnalysis || transcriptAnalysis.state !== 'running') return
     try {
@@ -1327,7 +1375,7 @@ export function NarrativeWorkspace({ view = 'overview', onOpenVideoEpisode, onNi
 {selectedEvent ? <div className="event-detail-popup" role="dialog" aria-modal="false" aria-label="Event detail" data-testid="event-details" data-event-id={selectedEvent.event_id} onPointerDown={startEventDetailDrag} style={{ left: eventDetailFrame.left, top: eventDetailFrame.top, width: eventDetailFrame.width, height: eventDetailFrame.height }}><PanelCard className="h-full" title="Event detail" subtitle="Immutable source observation · drag the header · resize from the lower-right corner" collapsible={false} bodyClassName="event-detail-popup-body" actions={<>{sources.find((source) => source.source_id === selectedEvent.source_id)?.kind === 'podcast' ? <Button variant="outline" size="sm" onClick={() => void transcribeRetainedPodcastEvent(selectedEvent)}><Sparkles size={12} /> Transcribe podcast locally</Button> : null}<Button variant="outline" size="sm" onClick={() => void extractSelectedEvent()} disabled={extracting}>{extracting ? 'Opening analysis…' : 'Analyze retained transcript with RIGA'}</Button><Button variant="ghost" size="sm" onClick={() => setSelectedEvent(null)}>Close</Button></>}><div className="event-detail">{eventTranscriptionMessage ? <p className="text-[10px] text-muted" role="status" data-testid="event-transcription-status">{eventTranscriptionMessage}</p> : null}<p className="narrative-extraction-hint">Feed acquisition stores the source item or excerpt. A full podcast transcript is a separate local transcription job; transcript text does not appear just because a claim was created.</p>{extracting ? <p className="narrative-extraction-hint" role="status" data-testid="extraction-waiting">Opening transcript-only RIGA analysis — {extractElapsed}s elapsed.</p> : null}{providerMessage ? <div className={`narrative-notice ${providerMessageIsError ? 'narrative-notice-error' : 'narrative-notice-success'}`} role={providerMessageIsError ? 'alert' : 'status'} data-testid="extraction-status"><div className="min-w-0 flex-1">{providerMessage}</div></div> : null}<div className="event-detail-banner"><CheckCircle2 size={16} /><span>Source-linked record · content hash <code>{formatContentHashPreview(selectedEvent.content_hash, 18)}…</code></span></div><h2 className="mt-3 text-base font-semibold text-main">{canonicalEventDetail?.title || selectedEvent.source_native_id || selectedEvent.event_id}</h2><p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-main">{readableEventText(selectedEvent.content_text)}</p><div className="mt-3 evidence-card" data-testid="event-transcript"><div data-testid="event-transcript-state" data-state={canonicalEventDetail?.transcript ? 'native' : 'missing'}>{canonicalEventDetail?.transcript ? 'Native transcript retained' : 'No native transcript stored'}</div><p className="mt-1 whitespace-pre-wrap text-xs text-main" data-testid="event-transcript-content">{canonicalEventDetail?.transcript?.transcript_text || 'No retained native transcript.'}</p>{canonicalEventDetail?.transcript ? <p className="mt-2 text-[10px] text-muted" data-testid="event-transcript-provenance">{canonicalEventDetail.transcript.method} · {canonicalEventDetail.transcript.language || 'language not recorded'} · SHA-256 {canonicalEventDetail.transcript.content_hash} · retained {formatDate(canonicalEventDetail.transcript.transcribed_at)}</p> : null}</div><dl className="narrative-provenance mt-4"><div><dt>Source</dt><dd><a href={selectedEvent.canonical_url || undefined} data-testid="event-source-link">{selectedEvent.source_id}</a></dd></div><div><dt>Canonical event ID</dt><dd><code data-testid="canonical-event-id" className="select-all break-all" title="Select and copy this ID into Video Workspace">{selectedEvent.event_id}</code></dd></div><div><dt>Published</dt><dd>{formatDate(selectedEvent.times.published_at)}</dd></div><div><dt>Captured</dt><dd>{formatDate(selectedEvent.times.captured_at)}</dd></div><div><dt>Ingested</dt><dd>{formatDate(selectedEvent.times.ingested_at)}</dd></div></dl></div></PanelCard><Button size="sm" variant="outline" data-testid="event-back-to-feature-builder" onClick={() => { setSelectedEvent(null); setCanonicalEventDetail(null); setActiveView('workers') }}>Back to feature builder</Button></div> : null}</div>}
       </main>
     </div>
-    {transcriptEvent ? <TranscriptDialog event={transcriptEvent} busy={transcriptAnalysisBusy} lookupBusy={transcriptSessionLookupBusy} status={providerMessage} statusIsError={providerMessageIsError} extractionAvailable onClose={() => setTranscriptEvent(null)} onExtract={() => void extractClaims(transcriptEvent)} onOpenInList={() => { selectEvent(transcriptEvent); setTranscriptEvent(null); setActiveView('overview') }} analysis={transcriptAnalysis?.eventId === transcriptEvent.event_id ? transcriptAnalysis : null} linkedSessions={linkedTranscriptSessions} provider={transcriptRigaProvider} onOpenRun={rigaOpenSession} onCancelRun={() => void cancelTranscriptAnalysis()} /> : null}
+    {transcriptEvent ? <TranscriptDialog event={transcriptEvent} busy={transcriptAnalysisBusy} lookupBusy={transcriptSessionLookupBusy} status={providerMessage} statusIsError={providerMessageIsError} extractionAvailable onClose={() => setTranscriptEvent(null)} onExtract={() => void extractClaims(transcriptEvent)} onOpenInList={() => { selectEvent(transcriptEvent); setTranscriptEvent(null); setActiveView('overview') }} analysis={transcriptAnalysis?.eventId === transcriptEvent.event_id ? transcriptAnalysis : null} linkedSessions={linkedTranscriptSessions} provider={transcriptRigaProvider} onOpenRun={rigaOpenSession} onCancelRun={() => void cancelTranscriptAnalysis()} reviewDraftBusy={transcriptReviewDraftBusy} reviewDraftAvailable={providerStatus?.extraction_state === 'available'} reviewDraftStatus={transcriptReviewDraftStatus?.eventId === transcriptEvent.event_id ? transcriptReviewDraftStatus : null} reviewDraftResult={transcriptReviewDraftResult?.eventId === transcriptEvent.event_id ? transcriptReviewDraftResult : null} onCreateReviewDrafts={() => void extractNipReviewDrafts(transcriptEvent)} onOpenClaims={() => { setActiveView('claims'); setTranscriptEvent(null) }} onOpenEntities={() => { setActiveView('entities'); setTranscriptEvent(null) }} /> : null}
     {confirmDialog}
   </div>
 }
