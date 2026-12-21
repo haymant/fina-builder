@@ -29,6 +29,21 @@ test("default runtime scripts do not launch or build a parallel nip-engine", asy
   assert.equal(tauriConfig.bundle.externalBin.some((binary) => binary.includes("nip-engine")), false);
 });
 
+test("Tauri fina-scraper binding matches the Vite API proxy port", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const [viteConfig, tauriRuntime, webLauncher] = await Promise.all([
+    readFile(join(process.cwd(), "vite.config.ts"), "utf8"),
+    readFile(join(process.cwd(), "src-tauri", "src", "nip_http.rs"), "utf8"),
+    readFile(join(process.cwd(), "scripts", "dev-http.mjs"), "utf8"),
+  ]);
+  assert.match(viteConfig, /DEFAULT_FINA_SCRAPER_HTTP_PORT\s*=\s*'8794'/);
+  assert.match(viteConfig, /loadEnv\(mode, process\.cwd\(\), ''\)/);
+  assert.match(tauriRuntime, /DEFAULT_FINA_SCRAPER_HTTP_PORT:\s*u16\s*=\s*8794/);
+  assert.match(tauriRuntime, /configured_fina_scraper_http_port\(app\)/);
+  assert.match(tauriRuntime, /engine_env\(app\)/);
+  assert.match(webLauncher, /FINA_SCRAPER_HTTP_PORT\s*\?\?\s*8794/);
+});
+
 function configText(overrides = "") {
   return `
 [project]

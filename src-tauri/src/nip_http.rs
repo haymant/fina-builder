@@ -35,6 +35,36 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(1_800);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
 const LOCAL_MODEL_RESPONSE_LIMIT: u64 = 4 * 1024 * 1024;
 const LOCAL_MODEL_TIMEOUT: Duration = Duration::from_secs(5);
+const DEFAULT_FINA_SCRAPER_HTTP_PORT: u16 = 8794;
+
+fn resolve_fina_scraper_http_port(
+    process_value: Option<&str>,
+    dotenv_env: &[(String, String)],
+) -> Result<u16, String> {
+    let process_value = process_value
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let dotenv_value = dotenv_env
+        .iter()
+        .find(|(key, value)| key == "FINA_SCRAPER_HTTP_PORT" && !value.trim().is_empty())
+        .map(|(_, value)| value.trim());
+    let port = match process_value.or(dotenv_value) {
+        Some(value) => value.parse::<u16>().map_err(|_| {
+            format!("FINA_SCRAPER_HTTP_PORT must be a valid TCP port, got {value:?}")
+        })?,
+        None => DEFAULT_FINA_SCRAPER_HTTP_PORT,
+    };
+    if port == 0 {
+        return Err("FINA_SCRAPER_HTTP_PORT must be between 1 and 65535".to_owned());
+    }
+    Ok(port)
+}
+
+fn configured_fina_scraper_http_port(app: &AppHandle) -> Result<u16, String> {
+    let process_value = std::env::var("FINA_SCRAPER_HTTP_PORT").ok();
+    let dotenv_env = crate::mcp_commands::engine_env(app);
+    resolve_fina_scraper_http_port(process_value.as_deref(), &dotenv_env)
+}
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -531,7 +561,7 @@ impl NipService {
 impl Drop for NipService {
     fn drop(&mut self) {
         if let Some(child) = self.child.as_mut() {
-            let _ = child.kill();
+            terminate_managed_child(child);
             let _ = child.wait();
         }
         if let Some(pidfile) = &self.pidfile {
@@ -539,6 +569,53 @@ impl Drop for NipService {
             // stale engine, and after the kill so it cannot race a fresh spawn.
             let _ = std::fs::remove_file(pidfile);
         }
+    }
+}
+
+/// Stop the fina-scraper process and anything it spawned before releasing the
+/// canonical DuckDB lock. The app can receive an exit request while the child
+/// is still starting, so cleanup must be bounded and safe to call repeatedly.
+fn terminate_managed_child(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let pid = child.id() as libc::pid_t;
+        if unsafe { libc::kill(-pid, libc::SIGTERM) } == -1 {
+            let _ = child.kill();
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            let child_exited = matches!(child.try_wait(), Ok(Some(_)));
+            let group_exists = unsafe { libc::kill(-pid, 0) } == 0
+                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+            if child_exited && !group_exists {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if unsafe { libc::kill(-pid, libc::SIGKILL) } == -1 {
+            let _ = child.kill();
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = child.kill();
+    }
+}
+
+#[cfg(unix)]
+fn configure_managed_process_group(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        command.pre_exec(|| {
+            #[cfg(target_os = "linux")]
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::setpgid(0, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
     }
 }
 
@@ -785,14 +862,20 @@ pub fn nip_media_file(app: AppHandle, relative_path: String) -> Result<String, S
 /// Connect to the fina-scraper HTTP service started by the desktop dev launcher.
 /// The launcher owns the process and the DuckDB lock; Tauri must never spawn a
 /// second writer for the same canonical lake.
-pub fn connect(_app: &AppHandle) -> Result<NipService, String> {
+pub fn connect(app: &AppHandle) -> Result<NipService, String> {
+    let dotenv_env = crate::mcp_commands::engine_env(app);
+    let process_port = std::env::var("FINA_SCRAPER_HTTP_PORT").ok();
+    let port = resolve_fina_scraper_http_port(process_port.as_deref(), &dotenv_env)?;
     let base_url = std::env::var("FINA_SCRAPER_HTTP_URL")
         .ok()
         .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| {
-            let port = std::env::var("FINA_SCRAPER_HTTP_PORT").unwrap_or_else(|_| "8798".into());
-            format!("http://127.0.0.1:{port}")
-        });
+        .or_else(|| {
+            dotenv_env
+                .iter()
+                .find(|(key, value)| key == "FINA_SCRAPER_HTTP_URL" && !value.trim().is_empty())
+                .map(|(_, value)| value.clone())
+        })
+        .unwrap_or_else(|| format!("http://127.0.0.1:{port}"));
     let base_url = base_url.trim_end_matches('/').to_owned();
     wait_for_external_health(&base_url)?;
     Ok(NipService {
@@ -836,14 +919,7 @@ fn wait_for_external_health(base_url: &str) -> Result<(), String> {
 /// Retained for explicit non-desktop callers; normal desktop startup uses `connect`.
 pub fn start(app: &AppHandle, bridge: Option<&NipBridgeInfo>) -> Result<NipService, String> {
     let scraper_binary = crate::mcp_commands::resolve_fina_scraper_binary(app)?;
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
-        .map_err(|error| format!("could not reserve a NIP HTTP port: {error}"))?;
-    let port = listener
-        .local_addr()
-        .map_err(|error| format!("could not read the NIP HTTP port: {error}"))?
-        .port();
-    drop(listener);
-
+    let port = configured_fina_scraper_http_port(app)?;
     let lake_dir = crate::mcp_commands::resolve_nip_lake_dir(app)?;
     // NIP owns acquisition storage initialization and source inventory. Tauri
     // only resolves the shared lake path and launches the NIP service.
@@ -984,18 +1060,10 @@ pub fn start(app: &AppHandle, bridge: Option<&NipBridgeInfo>) -> Result<NipServi
             Some(handle) => Stdio::from(handle),
             None => Stdio::null(),
         });
-    // A dev restart (or a crash) must not leave an orphaned nip-engine holding
-    // the single-writer DuckDB lock. On Linux the child dies with the host.
-    #[cfg(target_os = "linux")]
-    unsafe {
-        use std::os::unix::process::CommandExt;
-        command.pre_exec(|| {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    // A dev restart or orderly exit terminates the complete process tree,
+    // while Linux also delivers a signal if the desktop host crashes.
+    #[cfg(unix)]
+    configure_managed_process_group(&mut command);
     let mut child = command
         .spawn()
         .map_err(|error| format!("could not start fina-scraper ({scraper_binary}): {error}"))?;
@@ -1241,6 +1309,29 @@ mod tests {
     }
 
     #[test]
+    fn fina_scraper_http_port_uses_proxy_default_and_explicit_overrides() {
+        assert_eq!(resolve_fina_scraper_http_port(None, &[]).unwrap(), 8794);
+        assert_eq!(
+            resolve_fina_scraper_http_port(
+                Some("8801"),
+                &[("FINA_SCRAPER_HTTP_PORT".into(), "8802".into())]
+            )
+            .unwrap(),
+            8801
+        );
+        assert_eq!(
+            resolve_fina_scraper_http_port(
+                None,
+                &[("FINA_SCRAPER_HTTP_PORT".into(), "8802".into())]
+            )
+            .unwrap(),
+            8802
+        );
+        assert!(resolve_fina_scraper_http_port(Some("0"), &[]).is_err());
+        assert!(resolve_fina_scraper_http_port(Some("invalid"), &[]).is_err());
+    }
+
+    #[test]
     fn saved_settings_round_trip_only_url_and_model() {
         let directory = std::env::temp_dir().join(format!("nip-settings-{}", uuid::Uuid::new_v4()));
         let path = directory
@@ -1259,6 +1350,55 @@ mod tests {
                 base_url: "http://127.0.0.1:11434/v1".to_owned(),
                 model: "model:latest".to_owned(),
             })
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_shutdown_kills_term_resistant_process_group_descendant() {
+        let directory = std::env::temp_dir().join(format!("nip-shutdown-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let descendant_file = directory.join("descendant.pid");
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg(r#"sh -c 'trap "" TERM; exec sleep 30' & echo $! > "$1"; wait"#)
+            .arg("sh")
+            .arg(&descendant_file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        configure_managed_process_group(&mut command);
+        let mut child = command.spawn().unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let descendant_pid = loop {
+            if let Ok(value) = std::fs::read_to_string(&descendant_file) {
+                if let Ok(pid) = value.trim().parse::<libc::pid_t>() {
+                    break pid;
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "descendant did not start"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+
+        terminate_managed_child(&mut child);
+        let _ = child.wait();
+
+        let reap_deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while unsafe { libc::kill(descendant_pid, 0) } == 0
+            && std::time::Instant::now() < reap_deadline
+        {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_ne!(
+            unsafe { libc::kill(descendant_pid, 0) },
+            0,
+            "a descendant kept running after managed shutdown"
         );
         std::fs::remove_dir_all(directory).unwrap();
     }

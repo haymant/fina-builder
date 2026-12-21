@@ -1,6 +1,7 @@
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vitest/config'
+import { loadEnv } from 'vite'
 import istanbul from 'vite-plugin-istanbul'
 
 // Resolve the vendored RIGA assistant package straight from its TypeScript
@@ -14,15 +15,22 @@ const rigaPkg = new URL('./modules/riga/packages/assistant-ui/src', import.meta.
 // `tsconfig.app.json` `paths`. The `'@/'` prefix never collides with the
 // `@rigai/*` or `@tauri-apps/*` package aliases below.
 const rootSrc = new URL('./src', import.meta.url).pathname
-const finaScraperUpstream = process.env.VITE_FINA_SCRAPER_UPSTREAM
-  ?? `http://127.0.0.1:${process.env.FINA_SCRAPER_HTTP_PORT ?? '8794'}`
+const DEFAULT_FINA_SCRAPER_HTTP_PORT = '8794'
 
 // Vitest-only alias for the Tauri IPC mock. This MUST NOT apply to
 // `vite build` / `tauri build`: rewriting `@tauri-apps/api/core` unconditionally
 // bundles the throwing test mock into the desktop app, which then fails every
 // command with "unmocked tauri command: register a mock in the test".
 
-export default defineConfig({
+export default defineConfig(({ mode }) => {
+  const fileEnv = loadEnv(mode, process.cwd(), '')
+  const finaScraperPort = process.env.FINA_SCRAPER_HTTP_PORT
+    ?? fileEnv.FINA_SCRAPER_HTTP_PORT
+    ?? DEFAULT_FINA_SCRAPER_HTTP_PORT
+  const finaScraperUpstream = process.env.VITE_FINA_SCRAPER_UPSTREAM
+    ?? fileEnv.VITE_FINA_SCRAPER_UPSTREAM
+    ?? `http://127.0.0.1:${finaScraperPort}`
+  return {
   plugins: [
     react(),
     tailwindcss(),
@@ -128,4 +136,5 @@ export default defineConfig({
       ],
     },
   },
+  }
 })

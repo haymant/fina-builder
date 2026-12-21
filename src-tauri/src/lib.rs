@@ -205,7 +205,12 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
     app.run(|handle, event| {
-        if matches!(event, tauri::RunEvent::Exit) {
+        if matches!(
+            event,
+            tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+        ) {
+            // ExitRequested is the important path for macOS app termination;
+            // Exit is retained for runtimes that emit only the final event.
             handle.state::<nip_http::NipServiceState>().stop();
         }
     });
