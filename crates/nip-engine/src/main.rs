@@ -4442,7 +4442,7 @@ fn spawn_video_export_job(
                 Ok((_plan, result)) => {
                     if let Ok(mut service) = service.lock() {
                         if let Ok(Some(mut job)) = service.video_job(&job_id) {
-                            job.progress_millis = 90_000;
+                            job.progress_millis = 300_000;
                             let _ = service.update_video_export_job(&job);
                         }
                         if let Err(error) = service.complete_video_export(&result, &job_id) {
@@ -4650,7 +4650,7 @@ fn spawn_video_linkzag_job(
             }
         };
         let narration = if effective_narrate {
-            update(&|job| job.progress_millis = 90_000);
+            update(&|job| job.progress_millis = 300_000);
             if narration_clips.len() != segments.len() {
                 update(&|job| { job.status = "failed".into(); job.safe_error_message = Some("narration did not match the rendered slide count".into()); job.finished_at = Some(Utc::now()); job.progress_millis = 100_000; });
                 cleanup_cancel();
