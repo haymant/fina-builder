@@ -59,7 +59,8 @@ const MIGRATION_30: &str = include_str!("../migrations/0030_narrative_build_resu
 const MIGRATION_31: &str = include_str!("../migrations/0031_podcast_transcription_jobs.sql");
 const MIGRATION_32: &str = include_str!("../migrations/0032_nip_entity_instrument_bridge.sql");
 const MIGRATION_33: &str = include_str!("../migrations/0033_llm_entity_provenance.sql");
-const MIGRATION_34: &str = include_str!("../migrations/0034_backfill_llm_claim_review_projection.sql");
+const MIGRATION_34: &str =
+    include_str!("../migrations/0034_backfill_llm_claim_review_projection.sql");
 const LATEST_SCHEMA_VERSION: u32 = 34;
 mod fina_runtime;
 mod fina_runtime_ext;
@@ -2965,8 +2966,23 @@ impl Store {
                     COALESCE((SELECT r.decision_kind FROM nip_entity_resolution_history r WHERE r.mention_id = m.mention_id
                      ORDER BY r.known_at DESC, r.resolution_id DESC LIMIT 1), 'unresolved'), m.known_at
              FROM nip_entity_mentions m
-             WHERE (? = false OR COALESCE((SELECT r.decision_kind FROM nip_entity_resolution_history r WHERE r.mention_id = m.mention_id
-                     ORDER BY r.known_at DESC, r.resolution_id DESC LIMIT 1), 'unresolved') = 'unresolved')
+             WHERE (? = false OR (
+                     COALESCE((SELECT r.decision_kind FROM nip_entity_resolution_history r WHERE r.mention_id = m.mention_id
+                         ORDER BY r.known_at DESC, r.resolution_id DESC LIMIT 1), 'unresolved') = 'unresolved'
+                     AND m.mention_id = (
+                         SELECT candidate.mention_id FROM nip_entity_mentions candidate
+                         WHERE candidate.event_id = m.event_id
+                           AND lower(trim(candidate.surface_form)) = lower(trim(m.surface_form))
+                         ORDER BY candidate.known_at, candidate.mention_id LIMIT 1
+                     )
+                     AND NOT EXISTS (
+                         SELECT 1 FROM nip_entity_mentions duplicate
+                         WHERE duplicate.event_id = m.event_id
+                           AND lower(trim(duplicate.surface_form)) = lower(trim(m.surface_form))
+                           AND EXISTS (SELECT 1 FROM nip_entity_resolution_history reviewed
+                                       WHERE reviewed.mention_id = duplicate.mention_id)
+                     )
+                 ))
              ORDER BY m.known_at DESC, m.mention_id LIMIT ?",
         )?;
         let rows = statement.query_map(params![unresolved_only, i64::from(limit)], |row| {
@@ -3700,21 +3716,47 @@ impl Store {
         } else {
             None
         };
-        let resolution_id = format!(
-            "nip-resolution-{}",
-            &hex_digest(
-                format!(
-                    "{mention_id}\0{}\0{}\0{}\0{}\0{}",
-                    resolved_id.as_deref().unwrap_or(""),
-                    decision_kind,
-                    reviewer,
-                    reason,
-                    known_at.timestamp_nanos_opt().unwrap_or_default()
-                )
-                .as_bytes()
-            )[..32]
-        );
-        transaction.execute("INSERT INTO nip_entity_resolution_history (resolution_id, mention_id, entity_id, decision_kind, reviewer, reason, known_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (resolution_id) DO NOTHING", params![resolution_id, mention_id, resolved_id, decision_kind, reviewer, reason, known_at])?;
+        let mut mention_ids = vec![mention_id.to_owned()];
+        {
+            let mut duplicate_statement = transaction.prepare(
+                "SELECT duplicate.mention_id
+                 FROM nip_entity_mentions selected
+                 JOIN nip_entity_mentions duplicate
+                   ON duplicate.event_id = selected.event_id
+                  AND lower(trim(duplicate.surface_form)) = lower(trim(selected.surface_form))
+                 WHERE selected.mention_id = ? AND duplicate.mention_id <> selected.mention_id
+                   AND NOT EXISTS (
+                       SELECT 1 FROM nip_entity_resolution_history prior
+                       WHERE prior.mention_id = duplicate.mention_id
+                   )
+                 ORDER BY duplicate.mention_id",
+            )?;
+            let duplicate_rows = duplicate_statement
+                .query_map(params![mention_id], |row| row.get::<_, String>(0))?;
+            mention_ids.extend(duplicate_rows.collect::<Result<Vec<_>, _>>()?);
+        }
+        for reviewed_mention_id in mention_ids {
+            let resolution_id = format!(
+                "nip-resolution-{}",
+                &hex_digest(
+                    format!(
+                        "{reviewed_mention_id}\0{}\0{}\0{}\0{}\0{}",
+                        resolved_id.as_deref().unwrap_or(""),
+                        decision_kind,
+                        reviewer,
+                        reason,
+                        known_at.timestamp_nanos_opt().unwrap_or_default()
+                    )
+                    .as_bytes()
+                )[..32]
+            );
+            transaction.execute(
+                "INSERT INTO nip_entity_resolution_history
+                    (resolution_id, mention_id, entity_id, decision_kind, reviewer, reason, known_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (resolution_id) DO NOTHING",
+                params![resolution_id, reviewed_mention_id, resolved_id, decision_kind, reviewer, reason, known_at],
+            )?;
+        }
         transaction.commit()?;
         Ok(created)
     }
@@ -4767,16 +4809,24 @@ impl Store {
         }
         let mut mention_spans = Vec::with_capacity(draft.entities.len());
         for candidate in &draft.entities {
-            let identity = format!(
-                "{}\0{}\0{}\0{}",
-                draft.extraction_run_id,
-                candidate.surface_form,
-                candidate.start_offset,
-                candidate.end_offset
-            );
-            let suffix = &hex_digest(identity.as_bytes())[..32];
-            let mention_id = format!("nip-llm-mention-{suffix}");
-            let worker_entity_id = format!("llm-entity-{suffix}");
+            let normalized_surface = normalize_mention_surface(&candidate.surface_form);
+            let existing_identity: Option<(String, String)> = transaction
+                .query_row(
+                    "SELECT mention_id, worker_entity_id FROM nip_entity_mentions
+                     WHERE event_id = ? AND lower(trim(surface_form)) = lower(trim(?))
+                     ORDER BY known_at, mention_id LIMIT 1",
+                    params![draft.event_id, candidate.surface_form],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let (mention_id, worker_entity_id) = existing_identity.unwrap_or_else(|| {
+                let identity = format!("{}\0{}", draft.event_id, normalized_surface);
+                let suffix = &hex_digest(identity.as_bytes())[..32];
+                (
+                    format!("nip-llm-mention-{suffix}"),
+                    format!("llm-entity-{suffix}"),
+                )
+            });
             let canonical_hint = candidate
                 .canonical_name_hint
                 .as_deref()
@@ -4795,10 +4845,10 @@ impl Store {
             transaction.execute(
                 "INSERT INTO nip_entity_mention_evidence
                     (mention_id, evidence_ordinal, payload_kind, payload_hash, quote, start_offset, end_offset)
-                 VALUES (?, 0, 'item_content', ?, ?, ?, ?) ON CONFLICT (mention_id, evidence_ordinal)
+                 VALUES (?, ?, 'item_content', ?, ?, ?, ?) ON CONFLICT (mention_id, evidence_ordinal)
                  DO UPDATE SET payload_hash = excluded.payload_hash, quote = excluded.quote,
                     start_offset = excluded.start_offset, end_offset = excluded.end_offset",
-                params![mention_id, event.content_hash, candidate.quote,
+                params![mention_id, candidate.start_offset as i32, event.content_hash, candidate.quote,
                     candidate.quote_start_offset as i32, candidate.quote_end_offset as i32],
             )?;
             transaction.execute(
@@ -9948,6 +9998,14 @@ fn hex_digest(bytes: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+fn normalize_mention_surface(surface: &str) -> String {
+    surface
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
 fn new_york_wall_clock_utc(day: NaiveDate, hour: u32) -> Result<DateTime<Utc>, StoreError> {
     if hour > 23 {
         return Err(StoreError::InvalidNipEquityExport);
@@ -15005,6 +15063,10 @@ mod tests {
 
         store.store_llm_extraction(&draft).unwrap();
         store.store_llm_extraction(&draft).unwrap();
+        let mut rerun = draft.clone();
+        rerun.extraction_run_id = "nip-extract-fixture-2".into();
+        rerun.extracted_at = now + chrono::Duration::seconds(1);
+        store.store_llm_extraction(&rerun).unwrap();
         let mentions = store.list_nip_entity_mentions(20, true).unwrap();
         assert_eq!(mentions.len(), 1);
         assert_eq!(mentions[0].surface_form, "NVIDIA");
@@ -15015,8 +15077,72 @@ mod tests {
         assert_eq!(provenance.model, "fixture-model");
         assert_eq!(provenance.provider_id.as_deref(), Some("provider-a"));
         assert_eq!(provenance.confidence_millis, 920);
-        assert_eq!(table_count(&store, "nip_derivation_runs"), 1);
+        assert_eq!(table_count(&store, "nip_derivation_runs"), 2);
         assert_eq!(table_count(&store, "nip_entity_mentions"), 1);
+
+        // Simulate a duplicate left by older per-run mention IDs. The current
+        // unresolved review API should present one representative and a single
+        // resolution should close the whole duplicate group.
+        let event = store.event(&draft.event_id).unwrap().unwrap();
+        store.connection.execute(
+            "INSERT INTO nip_entity_mentions
+                (mention_id, derivation_run_id, event_id, source_id, worker_site_id, worker_item_id,
+                 worker_entity_id, surface_form, producer_entity_type, canonical_id_hint, ticker_hint,
+                 availability, known_at)
+             VALUES ('legacy-duplicate-mention', ?, ?, ?, 'riga-llm-bridge', ?,
+                     'legacy-duplicate-worker', 'nvidia', 'company', 'NVIDIA Corporation',
+                     'NVDA', 'live', ?)",
+            duckdb::params![rerun.extraction_run_id, draft.event_id, event.source_id.as_str(),
+                draft.event_id, now + chrono::Duration::seconds(2)],
+        ).unwrap();
+        store.connection.execute(
+            "INSERT INTO nip_entity_mention_evidence
+                (mention_id, evidence_ordinal, payload_kind, payload_hash, quote, start_offset, end_offset)
+             VALUES ('legacy-duplicate-mention', ?, 'item_content', ?, ?, ?, ?)",
+            duckdb::params![start as i32, event.content_hash, quote, start as i32,
+                (start + quote.chars().count() as u32) as i32],
+        ).unwrap();
+        store
+            .connection
+            .execute(
+                "INSERT INTO nip_entity_mention_model_provenance
+                (mention_id, provider_kind, provider_id, model, reasoning_effort, prompt_version,
+                 confidence_millis, mention_start_offset, mention_end_offset)
+             VALUES ('legacy-duplicate-mention', 'remote', 'provider-a', 'fixture-model',
+                     'low', 'combined-v2', 920, ?, ?)",
+                duckdb::params![start as i32, (start + 6) as i32],
+            )
+            .unwrap();
+        assert_eq!(table_count(&store, "nip_entity_mentions"), 2);
+        assert_eq!(store.list_nip_entity_mentions(20, true).unwrap().len(), 1);
+
+        let selected = store
+            .list_nip_entity_mentions(20, true)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let resolved_entity = store
+            .review_entity_mention(
+                &selected.mention_id,
+                None,
+                Some("company"),
+                Some("NVIDIA Corporation"),
+                "resolve",
+                "fixture-reviewer",
+                "duplicate candidate group reviewed once",
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(store.list_nip_entity_mentions(20, true).unwrap().len(), 0);
+        let all_mentions = store.list_nip_entity_mentions(20, false).unwrap();
+        assert_eq!(all_mentions.len(), 2);
+        assert!(all_mentions
+            .iter()
+            .all(|mention| mention.resolution_status == "resolved"));
+        assert!(all_mentions
+            .iter()
+            .all(|mention| mention.resolved_entity_id.as_deref()
+                == Some(resolved_entity.entity_id.as_str())));
     }
 
     #[test]
