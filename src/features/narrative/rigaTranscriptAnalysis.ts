@@ -86,7 +86,7 @@ export type TranscriptAnalysisOutput = {
 }
 
 export type TranscriptAnalysisParseResult =
-  | { ok: true; value: TranscriptAnalysisOutput }
+  | { ok: true; value: TranscriptAnalysisOutput; incomplete?: boolean; warning?: string }
   | { ok: false; error: string }
 
 export const TRANSCRIPT_ANALYSIS_RESPONSE_SCHEMA = {
@@ -153,8 +153,12 @@ export function parseTranscriptAnalysisOutput(
   try {
     parsed = JSON.parse(fenced?.[1] ?? trimmed)
   } catch {
-    return { ok: false, error: "The model response is not valid JSON." }
+    const recovered = recoverTruncatedOutput(fenced?.[1] ?? trimmed)
+    if (!recovered) return { ok: false, error: "The model response is not valid JSON." }
+    parsed = recovered
   }
+  const incomplete = isRecord(parsed) && parsed.__incomplete === true
+  if (isRecord(parsed)) delete parsed.__incomplete
   if (!isRecord(parsed) || typeof parsed.summary !== "string" || !Array.isArray(parsed.claims) || !Array.isArray(parsed.entities) || !isStringArray(parsed.limitations)) {
     return { ok: false, error: "The JSON does not match the required summary/claims/entities/limitations shape." }
   }
@@ -217,7 +221,44 @@ export function parseTranscriptAnalysisOutput(
       entities,
       limitations: parsed.limitations,
     },
+    ...(incomplete ? { incomplete: true, warning: "The provider stream ended before the complete JSON object was received. Complete fields were recovered; missing arrays were left empty." } : {}),
   }
+}
+
+/**
+ * Recover only the completed prefix of an object whose provider stream ended
+ * mid-field (the common failure is ending at `"entities`). We deliberately do
+ * not attempt to repair a partial claim/entity object: already-complete fields
+ * are retained and missing arrays are represented as empty, with an explicit
+ * incomplete marker for the UI.
+ */
+function recoverTruncatedOutput(raw: string): Record<string, unknown> | null {
+  const original = raw.trim()
+  const danglingKey = original.match(/,\s*"(?:summary|claims|entities|limitations)\s*$/u)
+  const text = danglingKey && danglingKey.index !== undefined ? original.slice(0, danglingKey.index) + "}" : original
+  if (!text.startsWith("{") || !text.includes('"summary"')) return null
+  const fieldStarts = [...text.matchAll(/"(summary|claims|entities|limitations)"\s*:/g)]
+  if (!fieldStarts.length) return null
+  const parsed: Record<string, unknown> = {}
+  for (let index = 0; index < fieldStarts.length; index += 1) {
+    const match = fieldStarts[index]
+    const key = match[1]
+    const valueStart = (match.index ?? 0) + match[0].length
+    const valueEnd = index + 1 < fieldStarts.length ? (fieldStarts[index + 1].index ?? text.length) : text.length - 1
+    const rawValue = text.slice(valueStart, valueEnd).replace(/,\s*$/u, '').trim()
+    if (!rawValue) continue
+    try {
+      parsed[key] = JSON.parse(rawValue)
+    } catch {
+      // This field is the truncated one; retain earlier complete fields only.
+      break
+    }
+  }
+  if (typeof parsed.summary !== "string" || !Array.isArray(parsed.claims)) return null
+  if (!Array.isArray(parsed.entities)) parsed.entities = []
+  if (!isStringArray(parsed.limitations)) parsed.limitations = []
+  parsed.__incomplete = true
+  return parsed
 }
 
 export function createTranscriptAnalysisOperation(): TranscriptAnalysisOperation {

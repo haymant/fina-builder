@@ -154,6 +154,23 @@ describe('RIGA transcript analysis orchestration', () => {
     expect(parseTranscriptAnalysisOutput('Summary: policy remains restrictive.', source)).toMatchObject({ ok: false, error: 'The model response is not valid JSON.' })
   })
 
+  it('recovers complete fields when the provider truncates at the entities key', () => {
+    const truncated = `{
+      "summary": "Rates remain restrictive until inflation cools.",
+      "claims": [{"claim_text":"Rates remain restrictive until inflation cools.","speaker_or_author":null,"event_id":"${source.eventId}","quote":"${source.text}","basis":"explicit","confidence":0.95,"caveat":null}],
+      "entities`
+    const result = parseTranscriptAnalysisOutput(truncated, source)
+    expect(result).toMatchObject({ ok: true, incomplete: true, value: { claims: structuredOutput.claims, entities: [], limitations: [] } })
+    if (result.ok) expect(result.warning).toContain('stream ended')
+  })
+
+  it('does not fabricate a structured result from malformed prose', () => {
+    expect(parseTranscriptAnalysisOutput('The provider stopped while explaining the entities.', source)).toMatchObject({
+      ok: false,
+      error: 'The model response is not valid JSON.',
+    })
+  })
+
   it('keeps RIGA analysis on its shared no-tools transport and leaves NIP extraction as a separate user-triggered handoff', () => {
     const helperSource = readFileSync(resolve(process.cwd(), 'src/features/narrative/rigaTranscriptAnalysis.ts'), 'utf8')
     const featureSource = readFileSync(resolve(process.cwd(), 'src/features/narrative/components/NarrativeWorkspace.tsx'), 'utf8')
