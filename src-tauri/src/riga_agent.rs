@@ -111,6 +111,24 @@ pub async fn riga_session_history(
 }
 
 #[tauri::command]
+pub async fn riga_session_usage(
+    service: State<'_, IpcService>,
+    session_id: String,
+    limit: Option<usize>,
+    cursor: Option<riga_server::usage::UsageCursor>,
+) -> Result<riga_server::usage::TokenUsagePage, String> {
+    Ok(service.session_usage(&session_id, limit, cursor).await)
+}
+
+#[tauri::command]
+pub async fn riga_session_usage_stats(
+    service: State<'_, IpcService>,
+    session_id: String,
+) -> Result<riga_server::usage::TokenUsageStats, String> {
+    Ok(service.session_usage_stats(&session_id).await)
+}
+
+#[tauri::command]
 pub async fn riga_workspace_entries(
     service: State<'_, IpcService>,
     session_id: String,
@@ -331,8 +349,11 @@ pub async fn riga_start_run(
     run_id: String,
     session_id: String,
     prompt: String,
+    scenario: Option<riga_kernel::state::Scenario>,
 ) -> Result<(), String> {
-    let events = service.start_run(run_id, session_id, prompt, None).await?;
+    let events = service
+        .start_run(run_id, session_id, prompt, scenario)
+        .await?;
     tauri::async_runtime::spawn(forward_events(app, events));
     Ok(())
 }
